@@ -1,10 +1,18 @@
 // health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
+import {
+  adaptStringOverrides,
+  mergeTranslations,
+  type TranslationOverride,
+  unflattenMessages
+} from '@hermes/shared/i18n'
+
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZh } from './intro-zh'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
+import type { Translations } from './types'
 import { zhApproval } from './zh_approval'
 import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
@@ -15,6 +23,7 @@ import { zhErrorCodes } from './zh_error_codes'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
 import { zhInbox } from './zh_inbox'
+import { zhLdOverlay } from './zh_ld_overlay'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
 import { zhModelMenu } from './zh_model_menu'
@@ -5056,4 +5065,9 @@ export const zhOverrides = {
   }
 } satisfies TranslationOverrides
 
-export const zh = defineLocale(zhOverrides)
+const baseZh = defineLocale(zhOverrides)
+
+export const zh: Translations = mergeTranslations<Translations>(
+  baseZh,
+  adaptStringOverrides(baseZh, unflattenMessages(zhLdOverlay)) as TranslationOverride<Translations>
+)

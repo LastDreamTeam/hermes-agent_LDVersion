@@ -990,6 +990,7 @@ export function stopFaceClock() {
 
 interface BotFaceProps {
   color: string
+  connectionId?: null | string
   image?: null | string
   mood?: FaceMood
   name?: string
@@ -1188,11 +1189,14 @@ export function BotBadge(props: BotFaceProps) {
 
   // The tile carries the bot's marker as the faces do, so a row is still found by its bot. Only the
   // tile gets it: the face already has its own, and a second one in classic matched every row twice.
-  const photo = props.image && !isBackfilledFacePng(props.image) ? props.image : null
+  // Omit `image` (undefined, not null) when Bot Mode has no inline photo so AgentOrb keeps the
+  // custom profile avatar photo loaded into $portalAgentPhotos instead of overriding it with null.
+  const photo = props.image && !isBackfilledFacePng(props.image) ? props.image : undefined
 
   return (
     <AgentMark
       color={props.color}
+      connectionId={props.connectionId}
       fallback={face}
       image={photo}
       profile={name}

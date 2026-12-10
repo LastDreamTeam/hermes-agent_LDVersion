@@ -426,6 +426,9 @@ def _profile_action_environment(
             from terminal_backends.local import drop_deployment_stamps
             drop_deployment_stamps(action_env)
     else:
+        from agent.secret_scope import (
+            current_secret_scope, is_multiplex_active, reset_secret_scope, set_secret_scope,
+        )
         from hermes_cli.env_loader import (
             _PROFILE_MANAGED_ENV_KEYS, _env_keys_defined_in_dotenv, get_secret_source_values,
         )
@@ -434,7 +437,16 @@ def _profile_action_environment(
         from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
 
         target_home = _resolve_profile_dir(profile)
-        action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
+        scope_token = (
+            set_secret_scope({}, profile_home=str(target_home))
+            if is_multiplex_active() and current_secret_scope() is None
+            else None
+        )
+        try:
+            action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
+        finally:
+            if scope_token is not None:
+                reset_secret_scope(scope_token)
 
         profile_keys = set(_PROFILE_MANAGED_ENV_KEYS)
         try:

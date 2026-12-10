@@ -64,6 +64,40 @@ export function withConfigDisplayLanguage(config: HermesConfigRecord, locale: Lo
   )
 }
 
+const LOCALE_STORAGE_KEY = 'hermes.desktop.locale.v1'
+
+function readCachedLocale(): Locale | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = window.localStorage.getItem(LOCALE_STORAGE_KEY)
+
+    return raw && isSupportedLocaleValue(raw) ? normalizeLocale(raw) : null
+  } catch {
+    return null
+  }
+}
+
+function writeCachedLocale(locale: Locale): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  try {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+  } catch {
+    // Ignore storage quota or restricted browser contexts.
+  }
+}
+
+/** Resolve the initial UI locale before `/api/config` completes: last persisted user
+ *  locale in localStorage first, otherwise the LDVersion preferred default (`zh`). */
+export function readCachedOrPreferredLocale(preferred: Locale = 'zh'): Locale {
+  return readCachedLocale() ?? preferred
+}
+
 function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
@@ -91,7 +125,11 @@ const I18nContext = createContext<I18nContextValue>({
 export interface I18nProviderProps {
   children: ReactNode
   configClient?: I18nConfigClient | null
+  /** Locale to fall back to when `/api/config` fails or omits `display.language`. */
+  fallbackLocale?: Locale
   initialLocale?: unknown
+  /** Cache resolved/selected locales in localStorage so reloads mount without flashing. */
+  persistLocale?: boolean
   /** Reconcile when the window's config owner changes, without remounting its children. */
   scopeKey?: string
 }
@@ -99,10 +137,17 @@ export interface I18nProviderProps {
 export function I18nProvider({
   children,
   configClient = defaultConfigClient,
+  fallbackLocale = DEFAULT_LOCALE,
   initialLocale,
+  persistLocale = false,
   scopeKey
 }: I18nProviderProps) {
-  const [locale, setLocaleState] = useState<Locale>(() => normalizeLocale(initialLocale))
+  const [locale, setLocaleState] = useState<Locale>(() => {
+    const resolved = normalizeLocale(initialLocale)
+    setRuntimeI18nLocale(resolved)
+
+    return resolved
+  })
   const [isLoadingConfig, setIsLoadingConfig] = useState(false)
   const [isSavingLocale, setIsSavingLocale] = useState(false)
   const [configLoadError, setConfigLoadError] = useState<Error | null>(null)
@@ -191,7 +236,12 @@ export function I18nProvider({
 
           // A saved choice needs no machine probe and always takes precedence.
           if (isSupportedLocaleValue(saved)) {
-            setLocaleState(normalizeLocale(saved))
+            const next = normalizeLocale(saved)
+            setLocaleState(next)
+
+            if (persistLocale) {
+              writeCachedLocale(next)
+            }
 
             return
           }
@@ -202,7 +252,11 @@ export function I18nProvider({
           const machineProfile = await window.hermesDesktop?.getMachineProfile?.().catch(() => null)
 
           if (!cancelled && !userLocaleRef.current) {
-            setLocaleState(resolveInitialLocale(requestedRef.current, machineProfile?.locale))
+            const inferred =
+              requestedRef.current || machineProfile?.locale
+                ? resolveInitialLocale(requestedRef.current, machineProfile?.locale)
+                : fallbackLocale
+            setLocaleState(inferred)
           }
         })
         .catch(error => {
@@ -211,7 +265,7 @@ export function I18nProvider({
           }
 
           setConfigLoadError(toError(error))
-          setLocaleState(DEFAULT_LOCALE)
+          setLocaleState(fallbackLocale)
 
           if (retryCount < MAX_LOCALE_RETRIES) {
             retryCount += 1
@@ -237,7 +291,7 @@ export function I18nProvider({
         clearTimeout(retryTimer)
       }
     }
-  }, [configClient, initialLocale, scopeKey])
+  }, [configClient, fallbackLocale, initialLocale, persistLocale, scopeKey])
 
   const setLocale = useCallback(
     async (next: Locale) => {
@@ -249,6 +303,10 @@ export function I18nProvider({
       setLocaleState(next)
       requestedRef.current = next
       $requestedLocale.set(next)
+
+      if (persistLocale) {
+        writeCachedLocale(next)
+      }
 
       if (!configClient) {
         return
@@ -280,7 +338,7 @@ export function I18nProvider({
         }
       }
     },
-    [configClient]
+    [configClient, persistLocale]
   )
 
   const value = useMemo<I18nContextValue>(

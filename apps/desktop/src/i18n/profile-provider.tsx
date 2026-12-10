@@ -1,14 +1,19 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useMemo } from 'react'
 
 import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
 import { syncBackendLocalePacks } from './backend-packs'
-import { I18nProvider } from './context'
+import { I18nProvider, readCachedOrPreferredLocale } from './context'
 import { unregisterAppLocaleSource } from './registry'
-import { $requestedLocale } from './runtime'
+import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
+
+// Seed module-level runtime translations (e.g. RemoteDisplayBanner toast) before first paint
+// so LDVersion defaults to Simplified Chinese (or the user's cached locale) without English flash.
+const initialPreferredLocale = readCachedOrPreferredLocale('zh')
+setRuntimeI18nLocale(initialPreferredLocale)
 
 /** Keep gateway/store imports outside the shared i18n context's import graph. */
 export function ProfileI18nProvider({ children }: { children: ReactNode }) {
@@ -24,10 +29,20 @@ export function ProfileI18nProvider({ children }: { children: ReactNode }) {
     connection?.profile,
     profile
   ])
+  const preferredLocale = useMemo(() => readCachedOrPreferredLocale('zh'), [scopeKey])
 
   useBackendLocalePacks(scopeKey)
 
-  return <I18nProvider scopeKey={scopeKey}>{children}</I18nProvider>
+  return (
+    <I18nProvider
+      fallbackLocale={preferredLocale}
+      initialLocale={preferredLocale}
+      persistLocale
+      scopeKey={scopeKey}
+    >
+      {children}
+    </I18nProvider>
+  )
 }
 
 /**

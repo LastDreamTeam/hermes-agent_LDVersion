@@ -86,6 +86,11 @@ import { PortalHiddenAgents } from './portal-hidden-agents'
 import { useCollapsedLiveSummary } from './portal-live-mark'
 import { useRevealWhenSelected } from './portal-reveal'
 import { PortalSectionHeader } from './portal-section-header'
+import {
+  PortalSectionContextMenu,
+  PortalSectionMenuButton,
+  usePortalSectionEditor
+} from './portal-section-menu'
 import { useAgentOutline, useCaretFlip } from './portal-sidebar-motion'
 
 interface PortalAgentGroupsProps {
@@ -565,6 +570,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const botMode = useBotModeLoaded()
   const b = useBots()
   const sectionsOf = useAgentSections()
+  const sectionEditor = usePortalSectionEditor()
   const botMeta = useStore($botMeta)
   const roster = useStore($lastRoster)
   const hidden = new Set(useStore($hiddenSidebarAgents))
@@ -764,21 +770,41 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     return blocks.map(block => {
       const id = JSON.stringify(['section', connectionId, block.id])
       const open = Boolean(query) || (props.expanded[id] ?? true)
+      const label = block.name || b.sections.unassigned
+      const header = (
+        <PortalSectionHeader
+          action={
+            block.id ? (
+              <PortalSectionMenuButton
+                className="portal-section-action"
+                editor={sectionEditor}
+                name={label}
+                sectionId={block.id}
+              />
+            ) : undefined
+          }
+          count={block.rows.length}
+          label={label}
+          onToggle={query ? undefined : () => props.onToggle(id, open)}
+          open={open}
+        />
+      )
 
       return (
         <div
-          aria-label={block.name || b.sections.unassigned}
+          aria-label={label}
           className="portal-agent-section"
           data-open={open}
           key={block.key}
           role="group"
         >
-          <PortalSectionHeader
-            count={block.rows.length}
-            label={block.name || b.sections.unassigned}
-            onToggle={query ? undefined : () => props.onToggle(id, open)}
-            open={open}
-          />
+          {block.id ? (
+            <PortalSectionContextMenu editor={sectionEditor} name={label} sectionId={block.id}>
+              {header}
+            </PortalSectionContextMenu>
+          ) : (
+            header
+          )}
           {open &&
             block.rows.map(agent =>
               renderCard(agent, machineKey, block.rows, `${machineKey}:${block.key}`, deviceOpen)
@@ -971,6 +997,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           onResumeSession={props.onResumeSession}
         />
       )}
+      {sectionEditor.dialog}
     </>
   )
 }

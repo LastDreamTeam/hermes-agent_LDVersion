@@ -26,6 +26,11 @@ import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { agentRosterRow, type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
 import { AgentSectionSubmenu, CONTEXT_AGENT_MENU_KIT } from '../chat/sidebar/portal/portal-bot-agent-items'
+import {
+  PortalSectionContextMenu,
+  PortalSectionMenuButton,
+  usePortalSectionEditor
+} from '../chat/sidebar/portal/portal-section-menu'
 import { useBotModeLoaded } from '../chat/sidebar/simplified-bot-chat-row'
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from '../chat/sidebar/use-simplified-agents'
@@ -260,6 +265,7 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   // The card whose Move to section → New section… is naming a section that then files it.
   const [naming, setNaming] = useState<null | RosterRow>(null)
+  const sectionEditor = usePortalSectionEditor()
   const agentsById = new Map(blocks.flatMap(block => block.rows).map(agent => [agent.id, agent]))
 
   const sections = blocks
@@ -300,23 +306,42 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
           }}
           role="group"
         >
-          <PageSectionHeader
-            heading="h3"
-            meta={block.rows.length}
-            title={
-              <button
-                aria-expanded={open}
-                aria-label={`${open ? t.common.collapse : t.common.expand}: ${name}`}
-                className="agent-directory-group-toggle"
-                disabled={searching}
-                onClick={() => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [id]: !open })}
-                type="button"
-              >
-                <span className="agent-directory-group-name">{name}</span>
-                <ChevronDown aria-hidden className="agent-directory-group-chevron" />
-              </button>
-            }
-          />
+          {(() => {
+            const sectionId = block.id
+            const header = (
+              <PageSectionHeader
+                action={
+                  sectionId ? (
+                    <PortalSectionMenuButton editor={sectionEditor} name={name} sectionId={sectionId} />
+                  ) : undefined
+                }
+                heading="h3"
+                meta={block.rows.length}
+                title={
+                  <button
+                    aria-expanded={open}
+                    aria-label={`${open ? t.common.collapse : t.common.expand}: ${name}`}
+                    className="agent-directory-group-toggle"
+                    disabled={searching}
+                    onClick={() => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [id]: !open })}
+                    onDoubleClick={sectionId ? () => sectionEditor.openRename(sectionId, name) : undefined}
+                    type="button"
+                  >
+                    <span className="agent-directory-group-name">{name}</span>
+                    <ChevronDown aria-hidden className="agent-directory-group-chevron" />
+                  </button>
+                }
+              />
+            )
+
+            return sectionId ? (
+              <PortalSectionContextMenu editor={sectionEditor} name={name} sectionId={sectionId} wrap>
+                {header}
+              </PortalSectionContextMenu>
+            ) : (
+              header
+            )
+          })()}
           {open && block.rows.length > 0 && (
             <AgentDirectoryGrid agents={block.rows} isDefault={isDefault} onNewSection={setNaming} />
           )}
@@ -335,6 +360,7 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
         onSubmit={name => createBotSection(name, naming ? [naming] : [])}
         open={naming !== null}
       />
+      {sectionEditor.dialog}
     </>
   )
 }

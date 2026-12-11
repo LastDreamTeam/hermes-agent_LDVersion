@@ -5,7 +5,7 @@
 # Hermes Agent — LDVersion ☤
 
 <p align="center">
-  <a href="https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues"><img src="https://img.shields.io/badge/LDVersion-v1.0.0%20基线-2ea44f?style=for-the-badge" alt="LDVersion Baseline v1.0.0"></a>
+  <a href="https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues"><img src="https://img.shields.io/badge/LDVersion-v1.0.2%20基线-2ea44f?style=for-the-badge" alt="LDVersion Baseline v1.0.2"></a>
   <a href="https://github.com/NousResearch/hermes-agent"><img src="https://img.shields.io/badge/Upstream-NousResearch%2Fhermes--agent-blueviolet?style=for-the-badge" alt="Upstream"></a>
   <a href="https://hermes-agent.nousresearch.com/docs/"><img src="https://img.shields.io/badge/Docs-官方文档-FFD700?style=for-the-badge" alt="Documentation"></a>
   <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
@@ -20,14 +20,14 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| **当前现役基线** | 上游 [`v1.0.0`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/tag/v1.0.0)（`2e0157dd93`） |
-| **`main_ld`（默认分支）** | 当前生产部署与维护分支：基于 `v1.0.0` 叠加全部 LDVersion 补丁与文档 |
+| **当前现役基线** | 上游 [`v1.0.2`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/tag/v1.0.2)（`750c82d8c6`，包含 `v1.0.1` 与桌面端热修） |
+| **`main_ld`（默认分支）** | 当前生产部署与维护分支：基于 `v1.0.2` 叠加全部 LDVersion 补丁与文档 |
 | **`main`** | 纯净上游镜像分支，直接对齐 `NousResearch/hermes-agent` 对应发布基线，便于干净 rebase / 合并上游更新 |
 | **`legacy/main_ld_20261119`** | 升级 `v1.0.0` 前保留的旧版 `v0.23.x` `main_ld` 历史快照分支 |
 
 ---
 
-## LDVersion 补丁与配套 Issue 归档（v1.0.0）
+## LDVersion 补丁与配套 Issue 归档（v1.0.x）
 
 每一项在官方修复前落地的自研修复、反向移植补丁或迁移运维记录，均在仓库 Issues 中留有截图、根因与提交追踪：
 
@@ -37,8 +37,9 @@
 | [#2](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/2) | `bug` | 修复新版桌面端/WebApp 群聊消息流与标题栏未显示成员自定义头像、回退为默认彩色圆球的问题 | [`2ab60b34b7`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/2ab60b34b79557c7f545721447b7a5cdf514c44c) · 已关闭 |
 | [#3](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/3) | `bug` `enhancement` | 默认优先简体中文、增加 `localStorage` 语言缓存与同步运行时初始化，为 `getHermesConfigRecord()` 启用 60s 启动超时，消除首屏/刷新闪现英文与远程渲染英文弹窗 | [`3c03911a96`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/3c03911a96e2c56eddb776767a8056e0fd385a90) · 已关闭 |
 | [#4](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/4) | `enhancement` | 通过独立增量覆盖文件 `zh_ld_overlay.ts` 补齐 `v1.0.0` 桌面端/WebApp 缺失的 **527 条简体中文翻译**（连接器、Hermes Market、远程渲染提示、备份与定时任务设置等） | [`fe76c43720`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/fe76c43720d6fc4cb62b340042279974f2f8c0d8) · 已关闭 |
-| [#5](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/5) | `bug` | 反向移植上游 `4ca20f9c09` / `0ed062aa17`，修复远程 Windows 设备 CUA 命名管道寻址与截图回传 | [`ab8480540e`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/ab8480540e87ca74d0de73b16103df8de96321a6) · 已关闭 |
+| [#5](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/5) | `bug` | 反向移植上游 `4ca20f9c09` / `0ed062aa17`，修复远程 Windows 设备 CUA 命名管道寻址与截图回传 | [`ab8480540e`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/ab8480540e87ca74d0de73b16103df8de96321a6) · 已关闭（已并入上游 `v1.0.1+`） |
 | [#6](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/6) | `bug` `文档` | 归档 `v0.23 -> v1.0.0` 迁移期 QQBot 权限残留提示（`left-core-notices.jsonl`）、插件升级至 `2.0.1`、清理非官方 UI 插件与 `systemd --user` 原生更新适配 | 运维归档 · 已关闭 |
+| [#7](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/7) | `bug` | 记录 OAuth 授权登录收尾流程自动改写当前默认 Profile 模型配置的问题（已归档复现与修复建议，暂不强制修改） | 跟踪中 · 开放 |
 
 ### 低冲突维护原则
 

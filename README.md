@@ -42,6 +42,7 @@
 | [#7](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/7) | `bug` | 记录 OAuth 授权登录收尾流程自动改写当前默认 Profile 模型配置的问题（已归档复现与修复建议，暂不强制修改） | 跟踪中 · 开放 |
 | [#8](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/8) | `bug` | 修复 WebApp 手动更新将 Fork 自定义维护分支（`main_ld`）切回 `main` 及前端 6 分钟轮询误报超时的问题（自动追加 `--branch` 并将超时放宽至 20 分钟） | [`7c764e95cf`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/7c764e95cf6a3f9fcfcd3df74061cc69cfd64a55) · 已修复 |
 | [#9](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/9) | `enhancement` | 为 Portal「智能体」目录页与对话侧边栏自定义分区补齐 `⋯` 菜单、右键菜单与双击重命名（支持重命名、上下排序与删除撤销） | [`8f3577e12e`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/8f3577e12e356f496a0900cb9b8ed7f2213936b4) · 已实现 |
+| [#10](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/10) | `enhancement` | 为看板（Kanban）负责人菜单、卡片、筛选/批量指派、创建者及编排设置显示智能体自定义头像（`AgentOrb`）与显示名称（`display_name`） | [`155aaf0d69`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/155aaf0d69dd7bbe657843d3e4790084130e2c51) · 已实现 |
 
 ### 低冲突维护原则
 

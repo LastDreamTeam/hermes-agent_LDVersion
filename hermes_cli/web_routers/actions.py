@@ -308,6 +308,21 @@ def _finalize_observed_update_exit(action_id: str, log_path: Path, tail_lines: O
     clear_gate(action_id)
 
 
+def _fork_update_branch(root: Path) -> Optional[str]:
+    """Return the checked-out non-main branch for fork installs so WebApp update stays on it."""
+    try:
+        from hermes_cli.source_check import _read_checkout, _resolve_git
+        from hermes_cli.update_cmd_git import _is_fork
+
+        checkout = _read_checkout(root.resolve(), _resolve_git("git"), None)
+        branch = (checkout.current_branch or "").strip()
+        if branch and branch not in ("HEAD", "main") and _is_fork(checkout.origin):
+            return branch
+    except Exception:
+        pass
+    return None
+
+
 @router.post("/api/hermes/update")
 async def update_hermes(request: Request):
     """Kick off ``hermes update`` or escalate an already-waiting update when ``escalate: true``."""
@@ -378,6 +393,9 @@ async def update_hermes(request: Request):
                     )
             action_id = secrets.token_hex(16)
             subcommand = ["update", "--force"] if force else ["update"]
+            fork_branch = await asyncio.to_thread(_fork_update_branch, _server_path("PROJECT_ROOT"))
+            if fork_branch:
+                subcommand.extend(["--branch", fork_branch])
             with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
                 proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
             payload: dict[str, Any] = {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}

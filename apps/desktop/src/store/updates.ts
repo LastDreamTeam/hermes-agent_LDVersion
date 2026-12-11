@@ -1016,7 +1016,8 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
 }
 
 const BACKEND_ACTION_POLL_MS = 1500
-const BACKEND_ACTION_MAX_MS = 6 * 60 * 1000
+// Source-checkout updates that rebuild the WebApp renderer can take 6-15 minutes on remote hosts.
+const BACKEND_ACTION_MAX_MS = 20 * 60 * 1000
 const BACKEND_RETURN_MAX_MS = 4 * 60 * 1000
 
 // Updater output kept for the error box's Technical details and the report it

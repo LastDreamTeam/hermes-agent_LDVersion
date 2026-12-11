@@ -311,10 +311,10 @@ def _finalize_observed_update_exit(action_id: str, log_path: Path, tail_lines: O
 def _fork_update_branch(root: Path) -> Optional[str]:
     """Return the checked-out non-main branch for fork installs so WebApp update stays on it."""
     try:
-        from hermes_cli.source_check import _read_checkout, _resolve_git
+        from hermes_cli.source_check import _installed_git, _read_checkout
         from hermes_cli.update_cmd_git import _is_fork
 
-        checkout = _read_checkout(root.resolve(), _resolve_git("git"), None)
+        checkout = _read_checkout(root.resolve(), _installed_git("git"), None)
         branch = (checkout.current_branch or "").strip()
         if branch and branch not in ("HEAD", "main") and _is_fork(checkout.origin):
             return branch

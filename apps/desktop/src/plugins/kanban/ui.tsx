@@ -2,6 +2,7 @@
  *  section chrome, and the masked scroller. Pure SDK + tokens. */
 
 import {
+  AgentOrb,
   atom,
   coarseElapsed,
   Codicon,
@@ -17,9 +18,9 @@ import {
 } from '@hermes/plugin-sdk'
 import { type ReactNode, useEffect, useState } from 'react'
 
-import { fetchOrchestration, orchestrationKey, useKanbanScope } from './api'
+import { fetchOrchestration, fetchProfiles, orchestrationKey, profilesKey, useKanbanScope } from './api'
 import { columnLabel, useKanban } from './i18n'
-import { columnMeta, type KanbanTask } from './types'
+import { columnMeta, type KanbanProfile, type KanbanTask } from './types'
 
 // Plugin-scoped i18n lives in ./i18n; re-exported so components import strings
 // and chrome from one place (./ui).
@@ -158,6 +159,38 @@ export function RunClock({ task }: { task: KanbanTask }) {
   )
 }
 
+/** Installed profiles roster (cached app-wide via React Query). */
+export function useKanbanProfiles(enabled = true): KanbanProfile[] {
+  const scope = useKanbanScope()
+
+  return (
+    useQuery({ enabled, queryFn: fetchProfiles, queryKey: profilesKey(scope), staleTime: 60_000 }).data?.profiles ?? []
+  )
+}
+
+/** Human-friendly label for a profile slug (`display_name`, falling back to raw id). */
+export function kanbanProfileLabel(name: string, profiles?: readonly KanbanProfile[]): string {
+  const trimmed = name.trim()
+
+  if (!trimmed || !profiles?.length) {
+    return name
+  }
+
+  const label = profiles.find(profile => profile.name === trimmed)?.display_name?.trim()
+
+  return label || name
+}
+
+function avatarSizePx(size: string): number {
+  const value = Number.parseFloat(size)
+
+  if (!Number.isFinite(value) || value <= 0) {
+    return 20
+  }
+
+  return size.trim().endsWith('px') ? Math.round(value) : Math.round(value * 16)
+}
+
 function initials(name: string): string {
   const parts = name
     .trim()
@@ -168,6 +201,22 @@ function initials(name: string): string {
 }
 
 export function Avatar({ name, size = '1.25rem' }: { name: string; size?: string }) {
+  const scope = useKanbanScope()
+  const profiles = useKanbanProfiles()
+  const matched = profiles.find(profile => profile.name === name)
+  const label = matched?.display_name?.trim() || name
+  const tooltip = label !== name ? `${label} (${name})` : name
+
+  // Known gateway profiles render their synced custom photo / AgentOrb artwork;
+  // deleted/legacy slugs fall back to the compact letter badge below.
+  if (matched) {
+    return (
+      <span className="inline-flex shrink-0 items-center" title={tooltip}>
+        <AgentOrb connectionId={scope} profile={name} size={avatarSizePx(size)} />
+      </span>
+    )
+  }
+
   // Same identity hue the rest of the app uses (profileColor); default/empty
   // profiles are neutral. Soft tag fill + colored glyph, per the app's tags.
   const color = profileColor(name)
@@ -182,7 +231,7 @@ export function Avatar({ name, size = '1.25rem' }: { name: string; size?: string
         height: size,
         width: size
       }}
-      title={name}
+      title={tooltip}
     >
       {initials(name)}
     </span>

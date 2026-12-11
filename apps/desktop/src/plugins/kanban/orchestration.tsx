@@ -32,7 +32,7 @@ import {
   useKanbanScope
 } from './api'
 import type { KanbanProfile } from './types'
-import { errText, FIELD_LABEL, useKanban } from './ui'
+import { Avatar, errText, FIELD_LABEL, kanbanProfileLabel, useKanban } from './ui'
 
 const DEFAULT_SENTINEL = '__default__'
 
@@ -60,7 +60,7 @@ function ProfilePicker({
           <SelectItem value={DEFAULT_SENTINEL}>{k.defaultParen}</SelectItem>
           {profiles.map(profile => (
             <SelectItem key={profile.name} value={profile.name}>
-              {profile.name}
+              {kanbanProfileLabel(profile.name, profiles)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -95,12 +95,18 @@ function ProfileDescriptionRow({ profile }: { profile: KanbanProfile }) {
     }
   })
 
+  const label = kanbanProfileLabel(profile.name, [profile])
+
   return (
     <div className="flex items-center gap-2">
-      <span className="w-24 shrink-0 truncate text-[0.75rem] font-medium text-(--ui-text-secondary)">
-        {profile.name}
+      <span
+        className="inline-flex w-32 shrink-0 items-center gap-1.5 truncate text-[0.75rem] font-medium text-(--ui-text-secondary)"
+        title={label !== profile.name ? `${label} (${profile.name})` : profile.name}
+      >
+        <Avatar name={profile.name} size="0.875rem" />
+        <span className="truncate">{label}</span>
         {profile.is_default && (
-          <span className="ml-1 text-[0.625rem] text-(--ui-text-quaternary)">{k.defaultParen}</span>
+          <span className="shrink-0 text-[0.625rem] text-(--ui-text-quaternary)">{k.defaultParen}</span>
         )}
       </span>
       <Input

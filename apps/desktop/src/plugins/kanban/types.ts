@@ -227,6 +227,7 @@ export interface OrchestrationSettings {
 /** GET /profiles — the roster the decomposer routes across. */
 export interface KanbanProfile {
   name: string
+  display_name?: string
   is_default: boolean
   description: string
   description_auto: boolean

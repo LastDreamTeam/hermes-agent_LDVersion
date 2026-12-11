@@ -76,6 +76,7 @@ import {
   duration,
   errText,
   isLockedTarget,
+  kanbanProfileLabel,
   type KanbanText,
   lockedReason,
   PriorityGlyph,
@@ -84,7 +85,8 @@ import {
   shortId,
   StatusMenu,
   useDefaultAssignee,
-  useKanban
+  useKanban,
+  useKanbanProfiles
 } from './ui'
 
 /**
@@ -308,18 +310,21 @@ function AssigneeMenu({
   const k = useKanban()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
+  const profiles = roster?.profiles ?? []
+  const currentLabel = current ? kanbanProfileLabel(current, profiles) : ''
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           className="-mx-1 inline-flex max-w-full items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-(--chrome-action-hover)"
+          title={current && currentLabel !== current ? `${currentLabel} (${current})` : (current ?? undefined)}
           type="button"
         >
           {current ? (
             <>
-              <Avatar name={current} size="0.875rem" />
-              <span className="truncate">{current}</span>
+              <Avatar name={current} size="1rem" />
+              <span className="truncate">{currentLabel}</span>
             </>
           ) : (
             <span className="text-(--ui-text-quaternary)">{k.unassigned}</span>
@@ -328,13 +333,21 @@ function AssigneeMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {(roster?.profiles ?? []).map(profile => (
-          <DropdownMenuItem key={profile.name} onSelect={() => onReassign(profile.name)}>
-            <Avatar name={profile.name} size="0.875rem" />
-            {profile.name}
-            {profile.name === current && <Codicon className="ml-auto" name="check" size="0.8rem" />}
-          </DropdownMenuItem>
-        ))}
+        {profiles.map(profile => {
+          const label = kanbanProfileLabel(profile.name, profiles)
+
+          return (
+            <DropdownMenuItem
+              key={profile.name}
+              onSelect={() => onReassign(profile.name)}
+              title={label !== profile.name ? `${label} (${profile.name})` : profile.name}
+            >
+              <Avatar name={profile.name} size="1rem" />
+              <span className="truncate">{label}</span>
+              {profile.name === current && <Codicon className="ml-auto" name="check" size="0.8rem" />}
+            </DropdownMenuItem>
+          )
+        })}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -701,6 +714,7 @@ function FeedTabs({
   running: boolean
 }) {
   const k = useKanban()
+  const profiles = useKanbanProfiles()
   const [tab, setTab] = useState<'activity' | 'comments' | 'log' | 'runs'>('comments')
 
   const hasLog = !!log?.exists && !!log.content
@@ -731,15 +745,26 @@ function FeedTabs({
         <>
           {detail.comments.length > 0 && (
             <ul className="flex flex-col gap-3">
-              {detail.comments.map(comment => (
-                <li className="flex flex-col gap-0.5" key={comment.id}>
-                  <div className="flex items-baseline gap-2 text-[0.75rem]">
-                    <span className="font-medium text-(--ui-text-secondary)">{comment.author}</span>
-                    <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
-                  </div>
-                  <TaskMarkdown text={comment.body} />
-                </li>
-              ))}
+              {detail.comments.map(comment => {
+                const isKnownProfile = profiles.some(profile => profile.name === comment.author)
+                const authorLabel = kanbanProfileLabel(comment.author, profiles)
+
+                return (
+                  <li className="flex flex-col gap-0.5" key={comment.id}>
+                    <div className="flex items-center gap-2 text-[0.75rem]">
+                      <span
+                        className="inline-flex min-w-0 items-center gap-1.5 font-medium text-(--ui-text-secondary)"
+                        title={authorLabel !== comment.author ? `${authorLabel} (${comment.author})` : comment.author}
+                      >
+                        {isKnownProfile && <Avatar name={comment.author} size="0.875rem" />}
+                        <span className="truncate">{authorLabel}</span>
+                      </span>
+                      <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
+                    </div>
+                    <TaskMarkdown text={comment.body} />
+                  </li>
+                )
+              })}
             </ul>
           )}
           <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
@@ -778,7 +803,9 @@ function FeedTabs({
                     <Badge size="xs" variant={failed ? 'destructive' : 'muted'}>
                       {run.outcome ?? run.status}
                     </Badge>
-                    {run.profile && <span className="text-(--ui-text-tertiary)">{run.profile}</span>}
+                    {run.profile && (
+                      <span className="text-(--ui-text-tertiary)">{kanbanProfileLabel(run.profile, profiles)}</span>
+                    )}
                     {duration(run.started_at, run.ended_at) && (
                       <span className="text-(--ui-text-quaternary)">{duration(run.started_at, run.ended_at)}</span>
                     )}
@@ -843,6 +870,7 @@ export function TaskDrawer({
   onOpen: (id: string) => void
 }) {
   const k = useKanban()
+  const profiles = useKanbanProfiles(Boolean(id))
   const qc = useQueryClient()
   const scope = useKanbanScope()
   const slug = useValue($boardSlug)
@@ -1162,7 +1190,25 @@ export function TaskDrawer({
                       </MetaRow>
                     ) : null
                   )}
-                {task.created_by && <MetaRow label={k.metaCreatedBy}>{task.created_by}</MetaRow>}
+                {task.created_by && (
+                  <MetaRow label={k.metaCreatedBy}>
+                    {profiles.some(profile => profile.name === task.created_by) ? (
+                      <span
+                        className="inline-flex max-w-full items-center gap-1.5"
+                        title={
+                          kanbanProfileLabel(task.created_by, profiles) !== task.created_by
+                            ? `${kanbanProfileLabel(task.created_by, profiles)} (${task.created_by})`
+                            : task.created_by
+                        }
+                      >
+                        <Avatar name={task.created_by} size="0.875rem" />
+                        <span className="truncate">{kanbanProfileLabel(task.created_by, profiles)}</span>
+                      </span>
+                    ) : (
+                      task.created_by
+                    )}
+                  </MetaRow>
+                )}
                 {ago(task.created_at) && <MetaRow label={k.metaCreated}>{ago(task.created_at)}</MetaRow>}
                 {running && task.worker_pid ? <MetaRow label={k.metaWorkerPid}>{task.worker_pid}</MetaRow> : null}
                 <EstimateSection id={task.id} />

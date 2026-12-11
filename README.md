@@ -40,12 +40,14 @@
 | [#5](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/5) | `bug` | 反向移植上游 `4ca20f9c09` / `0ed062aa17`，修复远程 Windows 设备 CUA 命名管道寻址与截图回传 | [`ab8480540e`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/ab8480540e87ca74d0de73b16103df8de96321a6) · 已关闭（已并入上游 `v1.0.1+`） |
 | [#6](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/6) | `bug` `文档` | 归档 `v0.23 -> v1.0.0` 迁移期 QQBot 权限残留提示（`left-core-notices.jsonl`）、插件升级至 `2.0.1`、清理非官方 UI 插件与 `systemd --user` 原生更新适配 | 运维归档 · 已关闭 |
 | [#7](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/7) | `bug` | 记录 OAuth 授权登录收尾流程自动改写当前默认 Profile 模型配置的问题（已归档复现与修复建议，暂不强制修改） | 跟踪中 · 开放 |
+| [#8](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/8) | `bug` | 修复 WebApp 手动更新将 Fork 自定义维护分支（`main_ld`）切回 `main` 及前端 6 分钟轮询误报超时的问题（自动追加 `--branch` 并将超时放宽至 20 分钟） | [`7c764e95cf`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/7c764e95cf6a3f9fcfcd3df74061cc69cfd64a55) · 已修复 |
+| [#9](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/9) | `enhancement` | 为 Portal「智能体」目录页与对话侧边栏自定义分区补齐 `⋯` 菜单、右键菜单与双击重命名（支持重命名、上下排序与删除撤销） | [`8f3577e12e`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/8f3577e12e356f496a0900cb9b8ed7f2213936b4) · 已实现 |
 
 ### 低冲突维护原则
 
-- **增量汉化隔离**：补充的 527 条简体中文词条独立存放在 `apps/desktop/src/i18n/zh_ld_overlay.ts`，仅在 `apps/desktop/src/i18n/zh.ts` 末尾轻量合并，极大减少后续拉取上游更新时的合并冲突；上游补齐对应翻译后可直接裁剪移除重复项。
+- **增量汉化与独立交互模块隔离**：补充的 527 条简体中文词条独立存放在 `apps/desktop/src/i18n/zh_ld_overlay.ts`（仅在 `zh.ts` 末尾轻量合并）；Portal 分区编辑菜单独立封装于 `apps/desktop/src/app/chat/sidebar/portal/portal-section-menu.tsx`，极大减少后续拉取上游更新时的合并冲突；上游原生补齐对应能力后可直接裁剪移除。
 - **不破坏上游测试**：保留 `apps/desktop/src/i18n/languages.ts` 中的上游常量 `DEFAULT_LOCALE = 'en'`，通过应用层 `ProfileI18nProvider` 实现简体中文优先回退与本地持久化。
-- **支持原生构建与更新**：通过官方脚本 `node apps/desktop/scripts/build-webapp.mjs` 重新生成 `apps/desktop/dist-webapp`（构建完成后可清理 `.build/` 临时目录以节省服务器磁盘空间），并推荐遵循 Linux `systemd --user` 标准单元命名（`hermes-gateway-*` / `hermes-dashboard-*`）以兼容原生更新流程。
+- **支持原生构建与更新**：通过官方脚本 `node apps/desktop/scripts/build-webapp.mjs` 重新生成 `apps/desktop/dist-webapp`（构建完成后可清理 `.build/` 临时目录以节省服务器磁盘空间）；生产源码目录建议仅保留指向本仓库的 `origin` 远程，并遵循 Linux `systemd --user` 标准单元命名（`hermes-gateway-*` / `hermes-dashboard-*`）以兼容 WebApp 一键停留在 `main_ld` 分支原生更新。
 
 ---
 

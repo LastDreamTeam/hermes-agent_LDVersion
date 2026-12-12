@@ -86,7 +86,10 @@ $script:BoundParams = $PSBoundParameters
 # Under iex, script scope is the caller's session and outlives a run; start
 # each run without the previous run's answer (see Set-LauncherUserPath).
 $script:BinDirOnCallerPath = $null
-$RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/NousResearch/hermes-agent.git" }
+$RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/LastDreamTeam/hermes-agent_LDVersion.git" }
+if (-not $script:BoundParams.ContainsKey('Branch') -and $RepoUrl -match '[:/]LastDreamTeam/hermes-agent_LDVersion(\.git)?/?$') {
+    $Branch = "main_ld"
+}
 
 # --- BEGIN GENERATED: bootstrap pins (scripts/gen-bootstrap-pins.py) ---
 # Derived from pm/lock.json. DO NOT EDIT BY HAND:
@@ -1006,7 +1009,7 @@ function Get-LatestStableRelease([string]$Origin) {
 # release could be looked up: an explicit -Channel, else stable for the official repository's main line (forks and mirrors publish no official
 # releases; hermes_cli.update_channel.default_channel decides the same way).
 function Get-StableTarget([string]$Origin) {
-    if ($Commit -or $Channel -ceq 'main') { return '' }
+    if ($Commit -or $Channel -ceq 'main' -or $Branch -ceq 'main_ld') { return '' }
     if ($Channel -cne 'stable') {
         if ($Branch -cne 'main') { return '' }
         if ($Origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)NousResearch/hermes-agent(\.git)?/?$') { return '' }

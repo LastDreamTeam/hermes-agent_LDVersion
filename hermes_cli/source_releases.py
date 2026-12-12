@@ -24,6 +24,21 @@ _GITHUB_ORIGIN = re.compile(
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def ld_source_archive(cwd) -> bool:
+    """Recognize LD archive installs even when Windows Git cannot read the checkout."""
+    from pathlib import Path
+
+    if cwd is None:
+        return False
+    try:
+        data = json.loads((Path(cwd) / "maintenance" / "ld-channel.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    if data != {"repository": LD_REPOSITORY, "branch": LD_BRANCH}:
+        raise ValueError("Invalid LD source update identity")
+    return True
+
+
 def source_repository(git_cmd=None, cwd=None) -> str:
     """GitHub forks own their releases; other origins must mirror official tags."""
     if git_cmd is not None:
@@ -38,7 +53,7 @@ def source_repository(git_cmd=None, cwd=None) -> str:
         match = _GITHUB_ORIGIN.fullmatch(result.stdout.strip())
         if result.returncode == 0 and match:
             return match[1]
-    return OFFICIAL_REPOSITORY
+    return LD_REPOSITORY if ld_source_archive(cwd) else OFFICIAL_REPOSITORY
 
 
 @dataclass(frozen=True)
@@ -160,8 +175,10 @@ def _main_channel_branch(repository: str, git_cmd, cwd) -> str:
     """On an LDVersion production checkout, follow its maintained branch for checks and upgrades."""
     if repository.lower() == LD_REPOSITORY.lower() and git_cmd and cwd is not None:
         head = _probe(git_cmd, cwd, "symbolic-ref", "--quiet", "HEAD")
-        if head is not None and head.returncode == 0 and head.stdout.strip() == f"refs/heads/{LD_BRANCH}":
-            return LD_BRANCH
+        if head is not None and head.returncode == 0:
+            return LD_BRANCH if head.stdout.strip() == f"refs/heads/{LD_BRANCH}" else "main"
+    if repository.lower() == LD_REPOSITORY.lower() and ld_source_archive(cwd):
+        return LD_BRANCH
     return "main"
 
 
@@ -170,6 +187,10 @@ def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=N
 
     validate_name(channel)
     repository = repository or source_repository(git_cmd, cwd)
+    if repository.lower() == LD_REPOSITORY.lower() and _main_channel_branch(repository, git_cmd, cwd) == LD_BRANCH:
+        if channel not in ("main", "stable"):
+            raise ValueError("LD source installations track main_ld. Select the main channel to update.")
+        return SourceTarget(channel, channel, repository, branch=LD_BRANCH)
     if channel == "stable":
         return _resolve_stable(repository, git_cmd, cwd)
     if channel == "main":

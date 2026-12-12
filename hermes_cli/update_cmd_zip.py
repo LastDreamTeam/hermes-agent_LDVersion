@@ -632,8 +632,15 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
     from hermes_cli.update_cmd import _m, _complete_source_update
     # The static archive would silently ignore --branch — the exact silent-divergence bug it exists to
     # prevent. Refuse rather than lie.
+    from hermes_cli.source_releases import LD_BRANCH, LD_REPOSITORY, ld_source_archive
+
     branch = _m()._resolve_update_branch(args)
-    if branch != "main":
+    if not target_repository and ld_source_archive(getattr(_m(), "PROJECT_ROOT", None)):
+        target_repository = LD_REPOSITORY
+    ld = (target_repository or "").lower() == LD_REPOSITORY.lower()
+    if ld and branch == "main" and not getattr(args, "branch", None):
+        branch = (completion_request or {}).get("branch") or LD_BRANCH
+    if branch != "main" and not (ld and branch == LD_BRANCH):
         print(f"✗ --branch={branch} is not supported on the Windows ZIP-fallback update path.")
         print(
             "  This path runs when git file I/O is broken on the system. "

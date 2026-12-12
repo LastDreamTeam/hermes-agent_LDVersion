@@ -20,8 +20,12 @@ set -u
 # hygiene can't break the locked sync the way it used to before pm owned it.
 export UV_NO_CONFIG=1
 
-REPO_URL="${HERMES_REPO_URL:-https://github.com/NousResearch/hermes-agent.git}"
+REPO_URL="${HERMES_REPO_URL:-https://github.com/LastDreamTeam/hermes-agent_LDVersion.git}"
 BRANCH="main"
+# An explicit --branch still wins. Preserve the default for third-party repositories.
+case "$REPO_URL" in
+    */LastDreamTeam/hermes-agent_LDVersion|*/LastDreamTeam/hermes-agent_LDVersion.git|git@github.com:LastDreamTeam/hermes-agent_LDVersion.git) BRANCH="main_ld" ;;
+esac
 INSTALL_COMMIT=""
 # The update channel to install: stable (the latest published release, the default for the
 # official repository's main line) or main (every commit). An explicit choice is persisted.
@@ -734,6 +738,8 @@ valid_stable_tag() {
 # repository's main line. $1 is the origin URL.
 stable_target() {
     [ -z "$INSTALL_COMMIT" ] || return 0
+    # LD release tags do not use upstream vX.Y.Z. Never resolve them via the upstream index.
+    [ "$BRANCH" != main_ld ] || return 0
     case "$CHANNEL" in
         main) return 0 ;;
         stable) ;;

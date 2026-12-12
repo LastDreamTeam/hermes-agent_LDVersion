@@ -50,6 +50,7 @@
 | [#13](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/13) | `bug` | 会话恢复时允许紧邻的群只读查询，分离数据库读写等待并复查权限 | `1b05f5e01ce` · `7740428a084` · `8a4ff5681b2` |
 | [#14](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/14) | `performance` | 跟踪长工具任务期间的实际网页响应速度，状态统计不再加载消息预览 | `7740428a084` · 继续观察 |
 | [#15](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/15) | `enhancement` | 保留自定义端点的模型显示名 | `5707943deb1` |
+| [#16](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/16) | `bug` | Antigravity ACP 0.10.0 拆分批量调用后校验子项并续接原会话 | [按档案应用或撤回](maintenance/antigravity-acp/README.md) |
 
 ### 群聊与会话恢复回归检查
 

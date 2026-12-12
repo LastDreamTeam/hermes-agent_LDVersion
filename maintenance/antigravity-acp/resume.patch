@@ -1,0 +1,172 @@
+diff --git a/parked/conversation.py b/parked/conversation.py
+index 85dd1c97ca6b52564da6241f88c3ec1f2c255857..175bd283129ec836cea5cc62c4b248bdae9d371d 100644
+--- a/parked/conversation.py
++++ b/parked/conversation.py
+@@ -55,6 +55,7 @@ from .matcher import (
+     classify,
+     explain_mismatch,
+     fingerprint,
++    handoff_plans,
+     images,
+     project,
+     trailing_tool_round,
+@@ -1551,7 +1552,10 @@ class Conversation:
+                     if self.gen != gen or token.is_set():
+                         continue  # retired/cancelled meanwhile: the loop top raises
+                     self.handed = calls
+-                    self.view = view_after(messages, handed_out=tuple(c.id for c in calls), live=True)
++                    self.view = replace(
++                        view_after(messages, handed_out=tuple(c.id for c in calls), live=True),
++                        batch_plans=handoff_plans(calls),
++                    )
+                     turn_usage = self._turn_usage(calls)
+                     if self.stateless:
+                         retired_usage = self._retire("stateless-handout")  # children continue through replay (component 9)
+diff --git a/parked/matcher.py b/parked/matcher.py
+index a41f6cdbae1b5ac99f4a9d1303b076477b8d99b1..70d96a63f0c9fc57e54b3af58301165a4fd1d327 100644
+--- a/parked/matcher.py
++++ b/parked/matcher.py
+@@ -37,6 +37,7 @@ class TurnView:
+     handed_out: tuple[str, ...] = ()  # H: call ids returned to Hermes as tool_calls, not yet answered
+     live: bool = False  # a prompt is in flight or parked
+     retired: bool = False  # the session was cancelled and must never be prompted again
++    batch_plans: tuple[tuple[tuple[str, str, str], ...], ...] = field(default=(), repr=False)
+
+
+ @dataclass
+@@ -127,6 +128,124 @@ def is_guest_shape(messages: list[dict[str, Any]], tools: list[Any] | None) -> b
+     return bool(users) and _text(users[-1].get("content")).lstrip().startswith(BTW_FORK_MARKER)
+
+
++def _batch_plan(call: Any) -> tuple[tuple[str, str, str], ...]:
++    """Pin the expanded IDs and argument digests before Hermes receives a local batch."""
++    if call.name != "tool_call" or not isinstance(call.arguments, dict):
++        return ()
++    try:
++        raw = call.arguments.get("calls")
++        raw = json.loads(raw, strict=False) if isinstance(raw, str) else raw
++        if not isinstance(raw, list) or not 2 <= len(raw) <= 10:
++            return ()
++        plan = []
++        local = False
++        for pos, item in enumerate(raw):
++            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
++                return ()
++            name = item["name"].strip()
++            local |= not name.startswith("connectors__")
++            args = item.get("arguments")
++            if args is None or (isinstance(args, str) and not args.strip()):
++                args = {}
++            elif isinstance(args, str):
++                args = json.loads(args, strict=False)
++            if not name or name in {"tool_call", "tool_search", "tool_describe"} or not isinstance(args, dict):
++                return ()
++            entry = {"name": name, "arguments": args}
++            payload = {"calls": [entry]}
++            # Hermes agent/tool_call_batches.py retains the parent ID for item zero.
++            wire = json.dumps(payload, ensure_ascii=False)
++            seed = f"tool_call:{call.id}{wire}:{pos}".encode("utf-8", "replace")
++            cid = "call_" + hashlib.sha256(seed).hexdigest()[:12] if pos else call.id
++            plan.append((cid, "tool_call", _args_digest(payload)))
++        return tuple(plan) if local else ()
++    except (TypeError, ValueError, RecursionError):
++        return ()
++
++
++def _args_digest(args: Any) -> str:
++    return hashlib.sha256(json.dumps(args, sort_keys=True, allow_nan=False).encode()).hexdigest()
++
++
++def handoff_plans(calls: list[Any]) -> tuple[tuple[tuple[str, str, str], ...], ...]:
++    plans = [_batch_plan(c) for c in calls]
++    if not any(plans):
++        return ()
++    try:
++        return tuple(plan or ((c.id, c.name, _args_digest(c.arguments)),)
++                     for c, plan in zip(calls, plans, strict=True))
++    except (TypeError, ValueError, RecursionError):
++        return ()
++
++
++def _matches_child(tc: dict[str, Any], cid: str, name: str, digest: str) -> bool:
++    fn = tc.get("function")
++    if tc.get("id") != cid or not isinstance(fn, dict) or fn.get("name") != name:
++        return False
++    try:
++        args = fn.get("arguments")
++        return _args_digest(json.loads(args) if isinstance(args, str) else args) == digest
++    except (TypeError, ValueError, RecursionError):
++        return False
++
++
++def _resume_batch(msgs: list[dict[str, Any]], view: TurnView) -> Decision:
++    """Recombine only a complete, unchanged handoff. Never execute tools here."""
++    replay = Decision("replay")
++    slot = view.consumed - 1
++    if (not view.live or view.retired or slot < 0 or slot >= len(msgs)
++            or msgs[slot].get("role") != "assistant" or not view.seen
++            or any(project(msgs[i]) != view.seen[i] for i in range(slot))):
++        return replay
++    calls = msgs[slot].get("tool_calls")
++    if not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls):
++        return replay
++    expected = [spec for plan in view.batch_plans for spec in plan]
++    if len(calls) != len(expected) or not all(
++        _matches_child(call, *spec) for call, spec in zip(calls, expected, strict=True)
++    ):
++        return replay
++    ids = {spec[0] for spec in expected}
++    tail = msgs[slot + 1:]
++    if len(ids) != len(expected) or len(tail) != len(ids):
++        return replay
++    by_id = {}
++    for row in tail:
++        cid = row.get("tool_call_id")
++        if (row.get("role") != "tool" or not isinstance(cid, str) or cid not in ids
++                or cid in by_id or row.get("content") is None):
++            return replay
++        by_id[cid] = row["content"]
++    return Decision("resume_held", tool_results={
++        plan[0][0]: _combine_expanded_tool_results([by_id[spec[0]] for spec in plan])
++        for plan in view.batch_plans
++    })
++
++
++def _combine_expanded_tool_results(contents: list[Any]) -> Any:
++    """Re-combine ordered tool outputs from a Hermes-expanded ``tool_call`` batch into one parked MCP answer."""
++    if len(contents) == 1:
++        return contents[0]
++    if any(images(c) for c in contents):
++        parts: list[dict[str, Any]] = []
++        for idx, c in enumerate(contents, start=1):
++            parts.append({"type": "text", "text": f"[call {idx} result]\n"})
++            if isinstance(c, list):
++                for part in c:
++                    parts.append(part if isinstance(part, dict) else {"type": "text", "text": str(part)})
++            else:
++                parts.append({"type": "text", "text": _text(c)})
++        return parts
++    parsed: list[Any] = []
++    for c in contents:
++        txt = _text(c)
++        try:
++            parsed.append(json.loads(txt) if txt.strip() else txt)
++        except (ValueError, RecursionError):
++            parsed.append(txt)
++    return json.dumps({"results": parsed}, ensure_ascii=False)
++
++
+ def classify(messages: list[dict[str, Any]], view: TurnView | None, tools: list[Any] | None = None) -> Decision:
+     msgs = [m for m in messages if isinstance(m, dict)]
+     if view is None or view.consumed == 0:
+@@ -134,6 +253,10 @@ def classify(messages: list[dict[str, Any]], view: TurnView | None, tools: list[
+     if view.live and is_guest_shape(msgs, tools):
+         return Decision("guest")
+     if view.handed_out:
++        if view.batch_plans:
++            if len(msgs) != len(messages):
++                return Decision("replay")
++            return _resume_batch(msgs, view)
+         held = set(view.handed_out)
+         last_call = max((i for i, m in enumerate(msgs) if m.get("role") == "assistant" and m.get("tool_calls")),
+                         default=-1)

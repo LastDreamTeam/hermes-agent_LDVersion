@@ -6,9 +6,9 @@
  * caller keeps the commit changelog when nothing comes back.
  */
 
-const REPOSITORY = 'NousResearch/hermes-agent'
+import { BRANCH, REPOSITORY, SITE } from './distribution-links'
+
 const API = `https://api.github.com/repos/${REPOSITORY}`
-const SITE = `https://github.com/${REPOSITORY}`
 const MAX_ITEMS = 5
 // Recent merges move constantly; re-read them, but not on every dialog open.
 const PULLS_TTL_MS = 10 * 60_000
@@ -44,6 +44,10 @@ export function updateNotesSource(status: NotesStatus): null | UpdateNotesSource
     return null
   }
 
+  if (status.branch === BRANCH) {
+    return { kind: 'prs' }
+  }
+
   if (status.channel === 'stable') {
     return { kind: 'release', tag: updateReleaseTag(status) }
   }
@@ -62,7 +66,7 @@ export function updateNotesUrl(source: UpdateNotesSource, status: NotesStatus): 
 
   return isSha(status.currentSha) && isSha(status.targetSha)
     ? `${SITE}/compare/${status.currentSha}...${status.targetSha}`
-    : `${SITE}/commits/main`
+    : `${SITE}/commits/${BRANCH}`
 }
 
 // Full text: the dialog clamps the display and keeps the whole item for hover.
@@ -157,7 +161,7 @@ let pulls: null | { at: number; rows: Promise<readonly PullRow[]> } = null
 function recentPulls(): Promise<readonly PullRow[]> {
   if (!pulls || Date.now() - pulls.at > PULLS_TTL_MS) {
     // Recently updated closed PRs hold the newest merges; one request, no auth.
-    const rows = getJson(`${API}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100`).then(
+    const rows = getJson(`${API}/pulls?state=closed&base=${BRANCH}&sort=updated&direction=desc&per_page=100`).then(
       (json): readonly PullRow[] => (Array.isArray(json) ? json : [])
     )
 
@@ -190,6 +194,14 @@ function releaseHighlights(tag: null | string): Promise<string[]> {
 
 /** The notes' items; [] when GitHub is unreachable or has none. Merged PRs are filtered per status. */
 export function fetchUpdateNoteItems(source: UpdateNotesSource, status: NotesStatus): Promise<string[]> {
+  // The fork also ships direct commits. Never describe a partial branch update with unrelated merged PRs.
+  if (source.kind === 'prs' && status.branch === BRANCH) {
+    const pinned = status.commits?.filter(commit => isSha(commit.sha)).length
+    if (!pinned || pinned !== status.behind) {
+      return Promise.resolve([])
+    }
+  }
+
   const items =
     source.kind === 'release'
       ? releaseHighlights(source.tag)

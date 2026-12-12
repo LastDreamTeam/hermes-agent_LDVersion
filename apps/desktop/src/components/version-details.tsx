@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { DesktopVersionInfo, RuntimeSource } from '@/global'
 import { useI18n } from '@/i18n'
 import { distributionLabelKey } from '@/lib/distribution-label'
+import { SITE } from '@/lib/distribution-links'
 import { ExternalLink } from '@/lib/external-link'
 import { shortVersion } from '@/lib/version-label'
 import { $backendUpdateStatus, $updateStatus, type UpdateTarget } from '@/store/updates'
@@ -208,11 +209,7 @@ function VersionDetailsList({
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsCommit}</dt>
           <dd className="break-all text-right">
-            <ExternalLink
-              className="break-all font-mono text-xs"
-              href={`https://github.com/NousResearch/hermes-agent/commit/${version.commit}`}
-              native
-            >
+            <ExternalLink className="break-all font-mono text-xs" href={`${SITE}/commit/${version.commit}`} native>
               {version.commit.slice(0, 14)}
             </ExternalLink>
             {version.dirty && <span className="text-warning"> {u.versionDetailsUncommittedChanges}</span>}

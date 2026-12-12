@@ -15,6 +15,8 @@ from hermes_cli.update_channel import STABLE_TAG_RE, is_canary_tag
 logger = logging.getLogger(__name__)
 _PUBLIC_BASE = "https://hermes-assets.nousresearch.com"
 OFFICIAL_REPOSITORY = "NousResearch/hermes-agent"
+LD_REPOSITORY = "LastDreamTeam/hermes-agent_LDVersion"
+LD_BRANCH = "main_ld"
 _GITHUB_ORIGIN = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
     r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE,
@@ -156,10 +158,10 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> tuple[str, b
 
 def _main_channel_branch(repository: str, git_cmd, cwd) -> str:
     """On an LDVersion production checkout, follow its maintained branch for checks and upgrades."""
-    if repository.lower() == "lastdreamteam/hermes-agent_ldversion" and git_cmd and cwd is not None:
+    if repository.lower() == LD_REPOSITORY.lower() and git_cmd and cwd is not None:
         head = _probe(git_cmd, cwd, "symbolic-ref", "--quiet", "HEAD")
-        if head is not None and head.returncode == 0 and head.stdout.strip() == "refs/heads/main_ld":
-            return "main_ld"
+        if head is not None and head.returncode == 0 and head.stdout.strip() == f"refs/heads/{LD_BRANCH}":
+            return LD_BRANCH
     return "main"
 
 

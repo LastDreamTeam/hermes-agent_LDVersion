@@ -1,6 +1,7 @@
 """Passive checks use the same release selection as explicit source updates."""
 
 import json
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -46,3 +47,28 @@ def test_release_channel_never_compares_main_or_reuses_main_cache(tmp_path, monk
     label = banner.format_banner_version_label()
     assert channel in label
     assert "upstream" not in label
+
+
+def test_ld_banner_uses_the_update_branch_and_local_release_tag(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=tmp_path, text=True,
+        ).strip()
+
+    git("init", "-q", "-b", "main_ld")
+    git("remote", "add", "origin", "https://github.com/LastDreamTeam/hermes-agent_LDVersion.git")
+    git("commit", "--allow-empty", "-q", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("commit", "--allow-empty", "-q", "-m", "fork")
+    git("tag", "ld-2026.12.12.3")
+    git("update-ref", "refs/remotes/origin/main_ld", "HEAD")
+    state = banner.get_git_banner_state(tmp_path)
+    assert state["branch"] == "main_ld"
+    assert state["upstream"] == state["local"] == git("rev-parse", "--short=8", "HEAD")
+    assert state["ahead"] == 0
+    monkeypatch.setattr(banner, "_latest_release_cache", None)
+    assert banner.get_latest_release_tag(tmp_path) == (
+        "ld-2026.12.12.3",
+        "https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/tag/ld-2026.12.12.3",
+    )

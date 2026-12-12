@@ -1,8 +1,43 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { extractReleaseHighlights, latestMergedPrTitles, updateNotesSource } from './update-notes'
+import {
+  extractReleaseHighlights,
+  fetchUpdateNoteItems,
+  latestMergedPrTitles,
+  updateNotesSource,
+  updateNotesUrl
+} from './update-notes'
 
 describe('update notes', () => {
+  it('ties branch comparisons, pull requests and release lookups to the LD distribution', async () => {
+    const site = 'https://github.com/LastDreamTeam/hermes-agent_LDVersion'
+    const api = 'https://api.github.com/repos/LastDreamTeam/hermes-agent_LDVersion'
+    const status = { branch: 'main_ld', channel: 'main', currentSha: 'aaaaaaa', targetSha: 'bbbbbbb' }
+    const source = updateNotesSource(status)
+    expect(source).toEqual({ kind: 'prs' })
+    if (!source) {
+      throw new Error('Missing expected branch notes')
+    }
+
+    expect(updateNotesUrl(source, status)).toBe(`${site}/compare/aaaaaaa...bbbbbbb`)
+    expect(updateNotesUrl(source, {})).toBe(`${site}/commits/main_ld`)
+    const release = { kind: 'release', tag: 'ld-2026.12.12.2' } as const
+    expect(updateNotesUrl(release, {})).toBe(`${site}/releases/tag/ld-2026.12.12.2`)
+
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => [] })
+    vi.stubGlobal('fetch', fetch)
+    try {
+      expect(await fetchUpdateNoteItems(source, { ...status, behind: 5 })).toEqual([])
+      expect(fetch).not.toHaveBeenCalled()
+      await fetchUpdateNoteItems(source, { ...status, behind: 1, commits: [{ sha: 'bbbbbbb' }] })
+      expect(fetch.mock.calls[0][0]).toContain(`${api}/pulls?state=closed&base=main_ld&`)
+      await fetchUpdateNoteItems(release, {})
+      expect(fetch.mock.calls[1][0]).toBe(`${api}/releases/tags/ld-2026.12.12.2`)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('summarizes a release as its highlight headlines, and falls back to the first bullet list', () => {
     const major = [
       '# Hermes Agent v0.22.0',

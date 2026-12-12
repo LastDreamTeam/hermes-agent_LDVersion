@@ -127,7 +127,16 @@ describe('AboutSettings', (): void => {
 
     expect(screen.getByText(en.updates.latestBodyBackend)).toBeTruthy()
     expect(checkBackendUpdates).toHaveBeenCalledTimes(1)
-    expect(screen.getAllByRole('link', { name: en.updates.releaseNotes })).toHaveLength(1)
+    const notes = screen.getByRole('link', { name: en.updates.releaseNotes })
+    expect(notes.getAttribute('href')).toBe('https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases')
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    try {
+      fireEvent.click(notes)
+      expect(openExternal).toHaveBeenCalledWith(notes.getAttribute('href'))
+    } finally {
+      vi.unstubAllGlobals()
+    }
 
     $connection.set({ ...connection('remote'), baseUrl: 'http://other-gateway:9119' })
     rerender(<AboutSettings />)

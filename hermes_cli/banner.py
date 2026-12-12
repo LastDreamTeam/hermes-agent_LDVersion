@@ -159,7 +159,7 @@ def _resolve_repo_dir() -> Optional[Path]:
 def get_git_banner_state(repo_dir: Optional[Path] = None) -> Optional[dict]:
     """Return upstream/local git hashes for the startup banner.
 
-    Cached per-process (default ``repo_dir`` only): 2-3 git subprocesses (~100ms) whose result
+    Cached per-process (default ``repo_dir`` only): a few local git subprocesses (~100ms) whose result
     cannot change under a running CLI. The cache lets ``prefetch_banner_data()`` pay it off-thread.
     """
     if repo_dir is not None:
@@ -180,26 +180,32 @@ def _compute_git_banner_state(repo_dir: Optional[Path] = None) -> Optional[dict]
     repo_dir = repo_dir or _resolve_repo_dir()
     if repo_dir is None:
         return _baked_banner_state()
-    upstream, local = (source_check._git_stdout(["rev-parse", "--short=8", rev], cwd=repo_dir) for rev in ("origin/main", "HEAD"))
+    from hermes_cli.source_releases import _main_channel_branch, source_repository
+    repository = _quiet(lambda: source_repository(["git"], repo_dir), "")
+    branch = _main_channel_branch(repository, ["git"], repo_dir)
+    remote = f"origin/{branch}"
+    upstream, local = (source_check._git_stdout(["rev-parse", "--short=8", rev], cwd=repo_dir) for rev in (remote, "HEAD"))
     if not upstream or not local:
         # Live-git lookup failed (e.g. shallow clone without origin/main).
         return _baked_banner_state()
-    ahead = source_check._git_count(["rev-list", "--count", "origin/main..HEAD"], cwd=repo_dir) or 0
-    return {"upstream": upstream, "local": local, "ahead": max(ahead, 0)}
-
-
-_RELEASE_URL_BASE = "https://github.com/NousResearch/hermes-agent/releases/tag"
+    ahead = source_check._git_count(["rev-list", "--count", f"{remote}..HEAD"], cwd=repo_dir) or 0
+    return {"upstream": upstream, "local": local, "ahead": max(ahead, 0), "branch": branch}
 
 
 def get_latest_release_tag(repo_dir: Optional[Path] = None) -> Optional[tuple]:
     """Return ``(tag, release_url)`` for the latest local git tag, or None (a miss is cached too).
 
-    Release URL always points at the canonical NousResearch/hermes-agent repo (forks get no link).
+    LD tags belong to the maintained fork. Preserve official links for upstream release tags.
     """
     def _compute():
         rd = repo_dir or _resolve_repo_dir()
         tag = source_check._git_stdout(["describe", "--tags", "--abbrev=0"], cwd=rd, timeout=3) if rd else None
-        return (tag, f"{_RELEASE_URL_BASE}/{tag}") if tag else None
+        if not tag:
+            return None
+        from urllib.parse import quote
+        from hermes_cli.source_releases import LD_REPOSITORY, OFFICIAL_REPOSITORY
+        repository = LD_REPOSITORY if tag.startswith("ld-") else OFFICIAL_REPOSITORY
+        return tag, f"https://github.com/{repository}/releases/tag/{quote(tag, safe='')}"
     return _memo("_latest_release_cache", _compute)
 
 
@@ -242,9 +248,10 @@ def format_banner_version_label() -> str:
         return base
     upstream, local = state["upstream"], state["local"]
     ahead = int(state.get("ahead") or 0)
+    label = state["branch"] if state.get("branch") == "main_ld" else "upstream"
     if ahead <= 0 or upstream == local:
-        return f"{base} · upstream {upstream}"
-    return f"{base} · upstream {upstream} · local {local} (+{ahead} carried {_plural(ahead, 'commit')})"
+        return f"{base} · {label} {upstream}"
+    return f"{base} · {label} {upstream} · local {local} (+{ahead} carried {_plural(ahead, 'commit')})"
 
 
 # === Non-blocking update check ===

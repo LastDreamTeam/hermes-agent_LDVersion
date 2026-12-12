@@ -398,6 +398,23 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
   }
 
+  const commitRoomRead = (snapshot: RoomState, log: RoomEvent[]) => {
+    // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
+    applied.current = { epoch: snapshot.room.authority_epoch, log }
+    changeEvents.current = snapshot.change_events === true
+    setPreview(null)
+    setState(snapshot)
+
+    // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
+    if (snapshot.driver_status && !snapshot.driver_status.working && !snapshot.driver_status.counts?.stopping &&
+      !snapshot.driver_status.pending_actions?.length) {
+      setNotice(current => current === 'stopped' ? '' : current)
+    }
+
+    setEvents(log)
+    setReadError('')
+  }
+
   const readRoom = async (read: RoomRead, current: () => boolean) => {
     const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
     if (!current()) {return}
@@ -408,7 +425,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
     // starts it again, even when the new log is as long as the old.
     const reset = !base || epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0)
-    let log = reset ? [] : base.log
+    const log = reset ? [] : base.log
 
     // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
     // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
@@ -427,27 +444,10 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
 
     const pages = latest === cursor ? [] : await readLogAfter(cursor, current)
-    if (!pages) {return}
+    if (!pages || !current()) {return}
 
     // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
-    log = pages.length ? log.concat(...pages) : log
-
-    if (current()) {
-      // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
-      applied.current = { epoch, log }
-      changeEvents.current = snapshot.change_events === true
-      setPreview(null)
-      setState(snapshot)
-
-      // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
-      if (snapshot.driver_status && !snapshot.driver_status.working && !snapshot.driver_status.counts?.stopping &&
-        !snapshot.driver_status.pending_actions?.length) {
-        setNotice(current => current === 'stopped' ? '' : current)
-      }
-
-      setEvents(log)
-      setReadError('')
-    }
+    commitRoomRead(snapshot, pages.length ? log.concat(...pages) : log)
   }
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the shown view's poll timer, socket lease and push listeners

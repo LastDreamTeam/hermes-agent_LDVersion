@@ -842,16 +842,21 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   </div>
 }
 
+function useLegacyGroupData(group: string) {
+  const allMeta: Record<string, BotMeta> = useValue($botMeta)
+  // A former member's line is labelled from the live roster (renderEntry).
+  const liveRoster: RosterRow[] = useValue($lastRoster)
+  const room: GroupChatRoom = useValue($groupChats)[group] || { log: [], running: false }
+
+  return { allMeta, liveRoster, room }
+}
+
 function LegacyGroupChatWorkspace(props: GroupChatWorkspaceProps) {
   const { group, members, onBack, visible = true } = props
   useGroupOverviewNotice(props, group)
   const { locale } = useI18n()
   const b = useBots()
-  const allMeta: Record<string, BotMeta> = useValue($botMeta)
-  // A former member's line is labelled from the live roster (renderEntry).
-  const liveRoster: RosterRow[] = useValue($lastRoster)
-
-  const room: GroupChatRoom = useValue($groupChats)[group] || { log: [], running: false }
+  const { allMeta, liveRoster, room } = useLegacyGroupData(group)
 
   const composerKey = groupComposerDraftKey(group, room)
   const composerKeyRef = useRef(composerKey)

@@ -125,6 +125,16 @@ def _store(authority):
     return store
 
 
+def _room_checks(service, method):
+    """Use a snapshot only for pure reads on services providing both guards."""
+    authorize = getattr(service, 'authorize_room', None)
+    if authorize is not None and method in {'groups.state', 'groups.log', 'groups.list'}:
+        snapshot = getattr(service, 'authorize_room_read', None)
+        if snapshot is not None:
+            return snapshot, snapshot if method != 'groups.list' else None
+    return authorize, None
+
+
 def _group(authority, actor, method, params, *, host_scope=False):
     from gateway import hosted_rooms as rooms
     from gateway.hosted_room_context import groups_state_result, set_room_context
@@ -133,12 +143,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
     store = _store(authority)
     gateway_id = rooms.local_authority_gateway_id()
     service = getattr(authority, 'hosted_room_service', None)
-    room_authorizer = getattr(service, 'authorize_room', None)
-    snapshot_check = None
-    if method in {'groups.state', 'groups.log', 'groups.list'} and room_authorizer is not None:
-        snapshot_check = getattr(service, 'authorize_room_read', None)
-        if snapshot_check is not None:
-            room_authorizer = snapshot_check
+    room_authorizer, snapshot_check = _room_checks(service, method)
     if service is not None:
         if service.placement != 'profile' or service.store.scope != store.scope:
             raise AuthorityRefusal('profile_mismatch')

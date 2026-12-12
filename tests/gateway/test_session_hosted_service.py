@@ -29,6 +29,9 @@ async def test_room_owner_survives_service_restart_and_foreign_actor_cannot_clai
             owner=HostedOwnerClaim(epoch=authority.epoch, actor='alice', rule=None))
         service = CanonicalHostedRoomService(authority, asyncio.get_running_loop())
         assert service.authorize_room('alice', 'room') is True
+        assert service.authorize_room_read('alice', 'room') is True
+        with pytest.raises(AuthorityRefusal, match='permission_denied'):
+            service.authorize_room_read('bob', 'room')
         with pytest.raises(AuthorityRefusal, match='permission_denied'):
             service.insert_room(room_id='room', name='Room', members=members, owner='bob')
         with pytest.raises(AuthorityRefusal, match='permission_denied'):

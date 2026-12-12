@@ -169,7 +169,8 @@ class InMemoryHostedRoomRepository(HostedRoomLogMixin, HostedRoomHandoffMixin):
             raise AuthorityRefusal("permission_denied")
         return False
 
-    def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
+    def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None,
+                    read_only: bool = False) -> None:
         self._require_epoch(epoch)
         stored = self._meta().get(OWNER_PREFIX + room_id)
         if stored is None or not same_owner(stored, actor, owner):

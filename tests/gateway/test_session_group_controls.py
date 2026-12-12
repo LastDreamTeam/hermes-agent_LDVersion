@@ -163,6 +163,30 @@ def test_profile_discovery_and_group_controls_enforce_actor_scope(tmp_path, monk
         asyncio.run(probe())
 
 
+def test_group_read_rechecks_owner_when_the_result_is_ready(tmp_path, monkeypatch):
+    from gateway import hosted_rooms as rooms
+    from gateway.session_group_controls import _group
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.gateway.hosted_rooms import HostedOwnerClaim
+    from gateway.session_hosted_service import CanonicalHostedRoomService
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        epoch = db.runtime.begin_epoch(instance_id='first')
+        authority = SimpleNamespace(db=db, persistence=db, profile_id=str(tmp_path), epoch=epoch)
+        authority.hosted_room_service = CanonicalHostedRoomService(authority, None)
+        db.hosted_rooms.create_room(placement='profile', room_id='r', name='Room', members=[],
+                                    authority_gateway_id='gw', owner=HostedOwnerClaim(epoch, 'alice', rule=None))
+        actor = SimpleNamespace(subject='alice')
+
+        def read(*args, **kwargs):
+            actor.subject = 'bob'
+            return {'events': []}
+
+        monkeypatch.setattr(rooms, 'read_events', read)
+        with pytest.raises(AuthorityRefusal, match='permission_denied'):
+            _group(authority, actor, 'groups.log', {'room_id': 'r'})
+
+
 def test_groups_list_pages_the_actor_visible_rooms(tmp_path):
     """keeltrace: pagination is applied to the rooms the actor may see, not to the room table
     before the authorization filter (which returned empty/short pages ahead of visible rooms)."""
@@ -336,6 +360,8 @@ def test_profiles_list_reuses_its_disk_scan_until_a_profile_changes(tmp_path, mo
     _list_profiles(home)
     first_scans, first_parses = len(scans), sibling_parses()
     assert first_scans and first_parses
+    # A non-marker file changes the directory timestamps, never membership.
+    (home / 'profiles' / 'writer' / 'scratch.txt').write_text('activity')
     _list_profiles(home)
     assert (len(scans), sibling_parses()) == (first_scans, first_parses)
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -72,7 +73,11 @@ def rig(monkeypatch):
         event_for(started, method).set()
         gate = gates.get(method)
         if gate is not None:
-            await gate.wait()
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                log.append(f"cancel:{method}")
+                raise
         log.append(f"done:{method}")
         event_for(finished, method).set()
         return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
@@ -88,6 +93,166 @@ def rig(monkeypatch):
 
 def rpc(req_id: int, method: str) -> dict:
     return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {}}
+
+
+@pytest.fixture
+def canonical(monkeypatch, rig):
+    class Connection:
+        actor = SimpleNamespace(profile_id="default")
+        starting: asyncio.Event | None = None
+        start_checked = asyncio.Event()
+
+        def awaits_profile_start(self, req, held):
+            if req["params"].get("profile") == "other" and self.starting and not self.starting.is_set():
+                self.start_checked.set()
+                return "other", self.starting
+            return None
+
+        async def close(self):
+            rig[-1].append("closed")
+
+    authority = Connection()
+    monkeypatch.setattr(ws_mod, "_authority_connection", lambda *a, **k: authority)
+    monkeypatch.setattr(server, "_skin_home_for", lambda _pid: None)
+    return authority
+
+
+def room_rpc(req_id: int, method: str) -> dict:
+    params = {"profile": "other"}
+    if method != "groups.capabilities":
+        params["room_id"] = "room"
+    return {**rpc(req_id, method), "params": params}
+
+
+def mount() -> dict:
+    return {**rpc(1, "session.resume"), "params": {
+        "session_id": "chat", "cols": 96, "source": "desktop", "defer_history": True, "omit_messages": True,
+    }}
+
+
+@pytest.mark.asyncio
+async def test_cold_resume_does_not_stall_a_group_open_but_fences_mutations(rig, canonical):
+    """A cold Bot Chat and a new room on one Webapp socket. An earlier write still fences later reads."""
+    sock, gates, started, finished, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = mounting = asyncio.Event()
+    gates["groups.state"] = release_room = asyncio.Event()
+    started["groups.state"] = opening = asyncio.Event()
+    finished["groups.log"] = loaded = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(mount())
+        await asyncio.wait_for(mounting.wait(), timeout=3)
+        for number, method in enumerate(("groups.capabilities", "groups.state", "groups.log",
+                                         "groups.send", "groups.state"), 2):
+            sock.inbound.put_nowait(room_rpc(number, method))
+        sock.inbound.put_nowait(rpc(7, "gateway.ping"))
+        await asyncio.wait_for(opening.wait(), timeout=3)
+        await async_wait_until(lambda: any(m.get("id") == 7 for m in sock.sent),
+                               timeout=3, what="ping after the room requests")
+        assert "start:groups.log" not in log
+        release_room.set()
+        await asyncio.wait_for(loaded.wait(), timeout=3)
+        await async_wait_until(lambda: {2, 3, 4, 7} <= {m.get("id") for m in sock.sent},
+                               timeout=3, what="group replies while the session is still mounting")
+        assert "start:groups.send" not in log and log.count("start:groups.state") == 1
+    finally:
+        release_room.set()
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, timeout=5)
+    assert log.index("done:groups.state") < log.index("start:groups.log")
+    assert log.index("done:session.resume") < log.index("start:groups.send")
+    assert log[-3:] == ["start:groups.state", "done:groups.state", "closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["legacy", "editor", "api_key", "profile-start", "unexpected-session"])
+async def test_only_independent_room_snapshots_can_pass_a_plain_mount(rig, canonical, monkeypatch, case):
+    sock, gates, started, _finished, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = mounting = asyncio.Event()
+    resume, room = mount(), room_rpc(2, "groups.state")
+    if case == "legacy":
+        monkeypatch.setattr(ws_mod, "_authority_connection", lambda *a, **k: None)
+    elif case == "profile-start":
+        canonical.starting = asyncio.Event()
+    elif case == "unexpected-session":
+        room["params"]["session_id"] = "other"
+    else:
+        resume["params"][case] = "fixture"
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(resume)
+        await asyncio.wait_for(mounting.wait(), timeout=3)
+        sock.inbound.put_nowait(room)
+        sock.inbound.put_nowait(rpc(3, "gateway.ping"))
+        await async_wait_until(lambda: any(m.get("id") == 3 for m in sock.sent),
+                               timeout=3, what="ping after the queued room read")
+        if canonical.starting is not None:
+            await asyncio.wait_for(canonical.start_checked.wait(), timeout=3)
+        assert "start:groups.state" not in log
+    finally:
+        release.set()
+        if canonical.starting is not None:
+            canonical.starting.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, timeout=5)
+    assert log.index("done:session.resume") < log.index("start:groups.state")
+
+
+@pytest.mark.asyncio
+async def test_shutdown_joins_both_mount_and_room_before_closing_authority(rig, canonical):
+    sock, gates, started, _finished, log = rig
+    gates["session.resume"] = gates["groups.state"] = asyncio.Event()
+    started["session.resume"] = mounting = asyncio.Event()
+    started["groups.state"] = opening = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(mount())
+        await asyncio.wait_for(mounting.wait(), timeout=3)
+        sock.inbound.put_nowait(room_rpc(2, "groups.state"))
+        await asyncio.wait_for(opening.wait(), timeout=3)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+    assert log[-1] == "closed"
+    assert set(log[-3:-1]) == {"cancel:session.resume", "cancel:groups.state"}
+
+
+@pytest.mark.asyncio
+async def test_failed_mount_reply_wakes_idle_reader_and_dispatcher(rig, canonical):
+    sock, _gates, _started, _finished, log = rig
+    sock.fail_ids = {1}
+    sock.inbound.put_nowait(mount())
+    await asyncio.wait_for(ws_mod.handle_ws(sock), timeout=5)
+    assert log == ["start:session.resume", "done:session.resume", "closed"]
+
+
+@pytest.mark.asyncio
+async def test_room_burst_cannot_bypass_fifo_capacity_during_mount(rig, canonical, monkeypatch, caplog):
+    sock, gates, started, _finished, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_DISPATCH_QUEUE_MAX", 2)
+    monkeypatch.setattr(ws_mod, "_WS_READER_PARK_DEADLINE_S", 0.2)
+    gates["session.resume"] = gates["groups.state"] = asyncio.Event()
+    started["groups.state"] = opening = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(mount())
+        sock.inbound.put_nowait(room_rpc(2, "groups.state"))
+        await asyncio.wait_for(opening.wait(), timeout=3)
+        for number in range(3, 6):
+            sock.inbound.put_nowait(room_rpc(number, "groups.log"))
+        await asyncio.wait_for(task, timeout=5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert "stage=pending.put" in caplog.text and "head_method=groups.state" in caplog.text
+    assert "start:groups.log" not in log
+    assert set(log[-3:-1]) == {"cancel:session.resume", "cancel:groups.state"}
+    assert log[-1] == "closed"
 
 
 @pytest.mark.asyncio

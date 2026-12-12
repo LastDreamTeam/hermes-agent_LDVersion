@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 
 from gateway import hosted_rooms as m1
@@ -64,6 +67,20 @@ def test_the_claim_rolls_back_with_a_refused_room(backend, scopes):
     assert store.hosted_rooms.owner("one-more") is None
     with pytest.raises(ValueError, match="placement='profile'"):
         _create(store, "shared-owned", owner=HostedOwnerClaim(epoch, "alice", rule=None), placement="shared")
+
+
+def test_read_only_owner_fence_is_independent_of_the_wal_writer(seeded):
+    store, epoch = seeded
+    check = store.hosted_rooms.claim_owner
+    with closing(sqlite3.connect(store.holder().db_path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        check(epoch=epoch, room_id="owned", actor="alice", owner=None, read_only=True)
+        with pytest.raises(FenceStale):
+            check(epoch=epoch + 1, room_id="owned", actor="alice", owner=None, read_only=True)
+        for room_id, actor in [("owned", "bob"), ("unowned", "alice"), ("absent", "alice")]:
+            with pytest.raises(AuthorityRefusal, match="permission_denied"):
+                check(epoch=epoch, room_id=room_id, actor=actor, owner=None, read_only=True)
+    assert store.hosted_rooms.owner("absent") is None
 
 
 def test_owner_reads(seeded):

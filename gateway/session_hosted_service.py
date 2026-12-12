@@ -163,6 +163,13 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             epoch=self.authority.epoch, room_id=room_id, actor=actor_subject, owner=owner_rule())
         return True
 
+    def authorize_room_read(self, actor_subject, room_id):
+        """Check a committed owner without reserving the profile's writer."""
+        _check_claim(actor_subject, room_id)
+        authority_persistence(self.authority).hosted_rooms.claim_owner(
+            epoch=self.authority.epoch, room_id=room_id, actor=actor_subject, owner=owner_rule(), read_only=True)
+        return True
+
     def insert_room(self, *, room_id, name, members, owner=None):
         """Insert the room on the authority's ``state.db``. *owner*'s claim runs first in the
         same write, so owner and room commit or roll back together."""

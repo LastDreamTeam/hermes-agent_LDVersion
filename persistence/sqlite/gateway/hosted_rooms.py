@@ -369,7 +369,7 @@ def read_events_page(
 # --- owners and the member check ----------------------------------------------------
 def _claim_owner_locked(conn: sqlite3.Connection, epoch: int, room_id: str, actor: str, rule: OwnerRule | None, *,
                         create: bool) -> None:
-    """Check (or, with ``create``, claim) room ownership inside the caller's write on ``state.db``."""
+    """Check room ownership in one transaction. Only a creating writer may claim it."""
     if (not isinstance(actor, str) or not actor
             or not isinstance(room_id, str) or len(room_id) > 128
             or not IDENTIFIER_RE.fullmatch(room_id)):
@@ -530,7 +530,18 @@ class SQLiteHostedRoomRepository:
 
     # ── writes on state.db ──────────────────────────────────────────────────
 
-    def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
+    def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None,
+                    read_only: bool = False) -> None:
+        if read_only:
+            # The epoch and owner must be from the same committed generation.
+            # A deferred read in WAL mode does not queue behind unrelated writers.
+            with translated(), self._store.holder()._read_ctx() as conn:
+                conn.execute("BEGIN")
+                try:
+                    _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False)
+                finally:
+                    conn.execute("ROLLBACK")
+            return
         with translated():
             self._store.holder()._execute_write(
                 lambda conn: _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False))

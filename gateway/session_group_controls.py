@@ -134,6 +134,11 @@ def _group(authority, actor, method, params, *, host_scope=False):
     gateway_id = rooms.local_authority_gateway_id()
     service = getattr(authority, 'hosted_room_service', None)
     room_authorizer = getattr(service, 'authorize_room', None)
+    snapshot_check = None
+    if method in {'groups.state', 'groups.log', 'groups.list'} and room_authorizer is not None:
+        snapshot_check = getattr(service, 'authorize_room_read', None)
+        if snapshot_check is not None:
+            room_authorizer = snapshot_check
     if service is not None:
         if service.placement != 'profile' or service.store.scope != store.scope:
             raise AuthorityRefusal('profile_mismatch')
@@ -275,7 +280,12 @@ def _group(authority, actor, method, params, *, host_scope=False):
         'groups.context': lambda: set_room_context(store, placement='profile', **params),
         'groups.disband': disband,
     }
-    return handlers[method]()
+    result = handlers[method]()
+    # The result was assembled outside the initial snapshot. Reject it if the
+    # owner or epoch changed. Listing authorizes each item after reading it.
+    if snapshot_check is not None and 'room_id' in params:
+        snapshot_check(actor.subject, params['room_id'])
+    return result
 
 
 def _disband(attached, service, store, gateway_id, params):
@@ -531,7 +541,9 @@ _PROFILE_META_CACHE: dict[str, tuple[bytes, object]] = {}
 
 
 def _stat_key(stat):
-    return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+    # The cache holds names only. Transcript writes and delayed directory mtime
+    # updates on Windows do not change membership. Metadata is keyed by bytes.
+    return (stat.st_mode, stat.st_dev, stat.st_ino)
 
 
 def _lstat_key(path):
@@ -539,7 +551,7 @@ def _lstat_key(path):
         stat = os.lstat(path)
     except OSError:
         return None
-    return (stat.st_mode, *_stat_key(stat))
+    return _stat_key(stat)
 
 
 def _named_profile_dirs():

@@ -105,6 +105,15 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # ``session.account_usage`` waits on a provider's usage API (a plugin hook up to its deadline).
 _WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
 _WS_CONCURRENT_READ_LIMIT = 2
+# A room open on the same Webapp socket can overlap a plain session mount. These snapshots
+# have no dependency on the viewer's attachment. Keep them on the bounded FIFO, in order with
+# every room write and with each other (the concurrent-read pool would still queue behind resume).
+_WS_ROOM_SNAPSHOTS = {
+    "groups.capabilities": frozenset({"profile"}),
+    "groups.state": frozenset({"profile", "room_id", "include_disbanded"}),
+    "groups.log": frozenset({"profile", "room_id", "include_disbanded", "since_seq", "limit"}),
+}
+_WS_MOUNT_PARAMS = frozenset({"session_id", "profile", "cols", "source", "defer_history", "omit_messages", "lazy"})
 # Reads admitted beyond the running ones; one more parks the reader (as the serial lane did).
 _WS_WAITING_READ_LIMIT = 8
 # The verbs a person reaches for WHILE a turn runs: Stop, and a mid-thinking correction plus its
@@ -495,7 +504,7 @@ async def _settle(tasks: set[asyncio.Task], *, cancel: bool, bounded: bool) -> N
 class _WSDispatchLanes:
     """One connection's dispatch lanes and their teardown.
 
-    * serial lane: ``pending`` drained by ``dispatcher`` in arrival order;
+    * serial lane: ``pending`` drained in arrival order; at most one plain mount can overlap room snapshots;
     * control lane (``_WS_CONTROL_METHODS``): ``control_pending`` drained by ``control_dispatcher``, so a
       Stop / correction never waits on the serial lane's in-flight handler;
     * concurrent reads (``_WS_CONCURRENT_READ_METHODS``): bounded tasks beside the serial lane;
@@ -521,6 +530,7 @@ class _WSDispatchLanes:
         self.dispatcher: asyncio.Task | None = None
         self.control_dispatcher: asyncio.Task | None = None
         self.active_serial_req: tuple[Any, Any] | None = None
+        self.active_resume_req: tuple[Any, Any] | None = None
         self.active_control_req: tuple[Any, Any] | None = None
         self.concurrent_reads: set[asyncio.Task] = set()
         self.started_reads: set[asyncio.Task] = set()
@@ -668,11 +678,11 @@ class _WSDispatchLanes:
     async def _next_request(self) -> Any:
         """The next queued frame, or ``stop`` once a lane failed to send a reply."""
         step = asyncio.ensure_future(self.pending.get())
-        await asyncio.wait({step, self.send_failed}, return_when=asyncio.FIRST_COMPLETED)
-        if step.done():
+        try:
+            await asyncio.wait({step, self.send_failed}, return_when=asyncio.FIRST_COMPLETED)
             return self.stop if self.send_failed.done() else step.result()
-        step.cancel()
-        return self.stop
+        finally:
+            step.cancel()  # shutdown during a mount must not leave a pending queue getter
 
     @staticmethod
     def _concurrent_read(req, method) -> bool:
@@ -681,23 +691,66 @@ class _WSDispatchLanes:
             method == "model.options" and isinstance(req.get("params"), dict)
             and req["params"].get("picker_usage") is True)
 
+    def _plain_resume(self, req: dict) -> bool:
+        # The canonical owner attaches a viewer. A keyed/editor resume can also change policy.
+        params = req.get("params")
+        return (self.authority_connection is not None and isinstance(params, dict)
+                and isinstance(params.get("session_id"), str) and bool(params["session_id"].strip())
+                and params.keys() <= _WS_MOUNT_PARAMS)
+
+    def _independent_snapshot(self, req: Any, method: Any) -> bool:
+        # A stray session_id can trigger adoption BEFORE a room handler validates its fields.
+        # Unknown shapes and profiles with an earlier held frame keep the usual ordering.
+        if method not in _WS_ROOM_SNAPSHOTS:
+            return False
+        params = req.get("params", {})
+        return (isinstance(params, dict) and params.keys() <= _WS_ROOM_SNAPSHOTS[method]
+                and self.authority_connection.awaits_profile_start(req, self.held) is None)
+
+    async def _dispatch_resume(self, req: dict) -> None:
+        self.active_resume_req = (req.get("id"), req["method"])
+        try:
+            await self.dispatch_one(req)
+        except _SendFailed:
+            self._fail()  # wake the reader and the dispatcher even if no more frames arrive
+            raise
+        finally:
+            self.active_resume_req = None
+
     async def _dispatch_loop(self) -> None:
-        """Dispatch controls in arrival order; bounded expensive read-only projections run alongside them."""
-        while (req := await self._next_request()) is not self.stop:
-            req_id = req.get("id") if isinstance(req, dict) else None
-            req_method = req.get("method") if isinstance(req, dict) else None
-            if self._concurrent_read(req, req_method):
-                task = asyncio.create_task(self._dispatch_concurrent_read(req))
-                self.concurrent_reads.add(task)
-                task.add_done_callback(self._finish_concurrent_read)
-                continue
-            if await self._hold_for_profile_start(req):
-                continue
-            self.active_serial_req = (req_id, req_method)
-            try:
-                await self.dispatch_one(req)
-            finally:
-                self.active_serial_req = None
+        """One pending mount at most. Only immediately following room snapshots can pass it.
+        Every other frame joins the mount first, including a second mount or a profile start."""
+        resume = None
+        try:
+            while (req := await self._next_request()) is not self.stop:
+                req_id = req.get("id") if isinstance(req, dict) else None
+                method = req.get("method") if isinstance(req, dict) else None
+                if resume is not None and (resume.done() or not self._independent_snapshot(req, method)):
+                    await resume
+                    resume = None
+                    if self.send_failed.done():
+                        return  # the queued frame was waiting when another lane failed
+                if self._concurrent_read(req, method):
+                    task = asyncio.create_task(self._dispatch_concurrent_read(req))
+                    self.concurrent_reads.add(task)
+                    task.add_done_callback(self._finish_concurrent_read)
+                    continue
+                if await self._hold_for_profile_start(req):
+                    continue
+                if method == "session.resume" and self._plain_resume(req):
+                    resume = asyncio.create_task(self._dispatch_resume(req))
+                    continue
+                self.active_serial_req = (req_id, method)
+                try:
+                    await self.dispatch_one(req)
+                finally:
+                    self.active_serial_req = None
+        except _SendFailed:
+            self._fail()
+            raise
+        finally:
+            if resume is not None:
+                await _settle({resume}, cancel=self.lane_stalled or _cancelling(), bounded=self.lane_stalled)
 
     async def _dispatch_control_loop(self) -> None:
         """Drain the control lane in its own arrival order, independently of the serial lane.
@@ -768,7 +821,7 @@ class _WSDispatchLanes:
         self.lane_stalled = True
         self.disconnect_reason = "dispatch_lane_stalled"
         is_control = stage == "control_pending.put"
-        active_req = self.active_control_req if is_control else self.active_serial_req
+        active_req = self.active_control_req if is_control else self.active_serial_req or self.active_resume_req
         queue_depth = self.control_pending.qsize() if is_control else self.pending.qsize()
         head_id, head_method = active_req if active_req is not None else (None, None)
         _log.warning(

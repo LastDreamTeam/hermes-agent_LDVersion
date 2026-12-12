@@ -290,6 +290,7 @@ function ModelPillLabel({
         <span className="portal-composer-model-name truncate">
           {pillLabel ??
             formatModelPillLabel(shownModel, {
+              displayName: shownModel === currentModel ? model.displayName : undefined,
               fastMode,
               requireCapabilities: !runtimeId,
               serviceTier,

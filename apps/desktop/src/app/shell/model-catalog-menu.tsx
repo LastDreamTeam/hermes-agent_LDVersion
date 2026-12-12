@@ -1105,7 +1105,11 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  const derived = modelDisplayParts(family.id)
+  const configuredName = provider.model_names?.[family.id]
+  // A user-defined endpoint's own label (`Claude Opus 5.5`) replaces the id-derived name; the
+  // derived variant tag is dropped with it because the configured label already names the model.
+  const { name, tag } = configuredName ? { name: configuredName, tag: '' } : derived
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const limit = familyLimit(provider, family, isCurrent)
@@ -1473,7 +1477,7 @@ function groupModels(
 
     const matches = (family: ModelFamily) =>
       foldIncludes(
-        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
+        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)} ${provider.model_names?.[family.id] ?? ''}`,
         q
       )
 

@@ -248,6 +248,8 @@ function pillSpeedTag(options?: {
 export function formatModelPillLabel(
   model: string,
   options?: {
+    /** The endpoint's own name for this model; replaces the id-derived name and its variant tag. */
+    displayName?: string
     fastMode?: boolean
     requireCapabilities?: boolean
     serviceTier?: string
@@ -255,8 +257,9 @@ export function formatModelPillLabel(
     supportsUltrafast?: boolean
   }
 ): string {
-  const name = modelDisplayParts(model).name
-  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(model) : ''
+  const configured = options?.displayName?.trim()
+  const name = configured || modelDisplayParts(model).name
+  const tag = model.trim() ? pillSpeedTag(options) || (configured ? '' : modelVariantTag(model)) : ''
 
   return tag ? `${name} · ${tag}` : name
 }

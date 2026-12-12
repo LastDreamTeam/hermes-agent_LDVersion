@@ -27055,6 +27055,21 @@
             "default": null,
             "title": "Usage Free Models"
           },
+          "model_names": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Names"
+          },
           "limit": {
             "anyOf": [
               {

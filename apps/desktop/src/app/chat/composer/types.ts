@@ -36,6 +36,8 @@ export interface ChatBarState {
     supportsUltrafast?: boolean
     /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
     contextWindow?: null | number
+    /** The endpoint's configured name for the active model (`model_names`); undefined = derive from the id. */
+    displayName?: string
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }

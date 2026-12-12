@@ -659,6 +659,9 @@ class ModelOptionProvider(OpenModel):
     usage_basis: str | None = None
     usage_basis_name: str | None = None
     usage_free_models: list[str] | None = None
+    # User-defined endpoints: a model's configured ``display_name`` (``providers.<slug>.models.<id>``),
+    # keyed by model id. Only ids with a label appear; pickers fall back to the id-derived name.
+    model_names: dict[str, str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
 

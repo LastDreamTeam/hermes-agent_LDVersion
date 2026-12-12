@@ -52,6 +52,18 @@ export function currentModelCapabilities(
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
 }
 
+/** The current model's configured display name (`model_names`, user-defined endpoints only),
+ *  or undefined when the endpoint names none and callers derive one from the id. */
+export function currentModelDisplayName(
+  options: ModelOptionsResult | null | undefined,
+  provider: string,
+  model: string
+): string | undefined {
+  const name = findCatalogProvider(options?.providers ?? [], provider)?.model_names?.[model]
+
+  return typeof name === 'string' && name.trim() ? name.trim() : undefined
+}
+
 /** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
  *  the owner's cached `model.options` catalog — this session's query, else the same owner's
  *  `global` one, never another profile's or connection's — for callers outside the menu's React

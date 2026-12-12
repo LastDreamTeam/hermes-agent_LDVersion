@@ -94,6 +94,13 @@ describe('model-status-label', () => {
     expect(formatModelPillLabel('')).toBe('No model')
   })
 
+  it('uses an endpoint-configured display name in place of the id-derived name and tag', () => {
+    expect(formatModelPillLabel('auto/claude-opus-5-5', { displayName: 'Claude Opus 5.5' })).toBe('Claude Opus 5.5')
+    expect(formatModelPillLabel('group/glm-5.3-flash', { displayName: 'GLM-5.3-Flash' })).toBe('GLM-5.3-Flash')
+    expect(formatModelPillLabel('openai/gpt-5.5', { displayName: 'House GPT', fastMode: true })).toBe('House GPT · Fast')
+    expect(formatModelPillLabel('gemini-2.5-flash', { displayName: '   ' })).toBe('Gemini 2.5 · Flash')
+  })
+
   it('omits speed tags when fastMode is off or the model does not support the tier', () => {
     expect(formatModelPillLabel('gemini-4-neon', { fastMode: false, serviceTier: 'ultrafast' })).toBe('Gemini 4 Neon')
     expect(formatModelPillLabel('gemini-2.5-flash', { fastMode: false, serviceTier: 'ultrafast' })).toBe(

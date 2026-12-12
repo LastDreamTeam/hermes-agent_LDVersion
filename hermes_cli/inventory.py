@@ -147,6 +147,7 @@ def build_models_payload(
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
     _apply_row_aliases(rows)
+    _apply_model_display_names(rows, ctx.user_providers)
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
@@ -678,6 +679,47 @@ def _apply_featured(rows: list[dict], *, metadata_config: dict | None = None) ->
             featured.extend(model for _pos, _date, model in ranked[:_FEATURED_PER_LAB])
         order = {m: i for i, m in enumerate(models)}  # keep the row's model order for stable rendering
         row["featured_models"] = sorted(featured, key=lambda m: order[m])
+
+
+# Longest configured per-model label the picker forwards; longer values are ignored as malformed.
+_MODEL_DISPLAY_NAME_MAX = 80
+
+
+def _model_display_name(value: Any, model: str) -> Optional[str]:
+    """A configured ``display_name`` as one short line of printable text, else None."""
+    if not isinstance(value, str):
+        return None
+    name = " ".join(value.split())
+    if not name or name == model or len(name) > _MODEL_DISPLAY_NAME_MAX or not name.isprintable():
+        return None
+    return name
+
+
+def _apply_model_display_names(rows: list[dict], user_providers: Any) -> None:
+    """Attach ``model_names`` ({id: label}) to user-defined rows from ``providers.<slug>.models.<id>.display_name``.
+
+    Only the row's own provider entry is consulted, so another endpoint's label never renames a model; a row
+    with no configured label carries no field and keeps the derived name.
+    """
+    if not isinstance(user_providers, dict):
+        return
+    for row in rows:
+        if not row.get("is_user_defined"):
+            continue
+        entry = user_providers.get(str(row.get("slug", "")))
+        models = entry.get("models") if isinstance(entry, dict) else None
+        if not isinstance(models, dict):
+            continue
+        names = {}
+        for model in row.get("models") or []:
+            meta = models.get(model)
+            if isinstance(meta, dict) and (name := _model_display_name(meta.get("display_name"), model)):
+                names[model] = name
+        # Distinct ids must never render as one row: a label two ids share is dropped from both.
+        labels = list(names.values())
+        names = {model: name for model, name in names.items() if labels.count(name) == 1}
+        if names:
+            row["model_names"] = names
 
 
 def _apply_row_aliases(rows: list[dict]) -> None:

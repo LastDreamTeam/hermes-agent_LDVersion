@@ -75,7 +75,7 @@ export function publishGroupOverview(entry: ActiveGroupOverview): void {
   }
 }
 
-export function unpublishGroupOverview(key: string): void {
+function forgetActiveGroup(key: string): void {
   const current = $groupOverviews.get()
 
   if (key in current) {
@@ -83,6 +83,47 @@ export function unpublishGroupOverview(key: string): void {
     delete next[key]
     $groupOverviews.set(next)
   }
+}
+
+// Claim the pane before the first RPC settles. Until the history is consistent, do not expose
+// an ActiveGroupOverview (its actions, artifacts and driver state require a committed room).
+export function publishPendingGroupOverview(key: string, paneId: string | undefined, room: CanonicalRoom | null, error: string): void {
+  forgetActiveGroup(key)
+
+  if ('publishOverviewContribution' in sdk && typeof sdk.publishOverviewContribution === 'function') {
+    sdk.publishOverviewContribution({ key, paneId, render: () => <PendingGroupOverview error={error} room={room} /> })
+  }
+}
+
+function PendingGroupOverview({ room, error }: { room: CanonicalRoom | null; error: string }) {
+  const labels = useCanonicalGroupLabels()
+  const members = room?.members ?? []
+
+  return (
+    <section aria-busy={!error} aria-label={labels.groupDetails} className="portal-overview" data-overview-kind="group">
+      <div className="portal-overview-inner">
+        <header className="portal-overview-agent">
+          {room && <h2 className="portal-overview-name">{room.name}</h2>}
+          <p className="portal-overview-empty" role="status">{error || labels.loadingGroup}</p>
+        </header>
+        {room && <section className="portal-overview-section" data-section="members">
+          <h3 className="portal-overview-section-label">
+            <span className="portal-overview-section-title">{labels.members}</span>
+            <span className="portal-overview-count">{members.length}</span>
+          </h3>
+          <div className="portal-overview-card">
+            {members.map(member => <div className="portal-overview-row" key={member.member_id}>
+              <span className="portal-overview-row-title">{canonicalMemberName(member)}</span>
+            </div>)}
+          </div>
+        </section>}
+      </div>
+    </section>
+  )
+}
+
+export function unpublishGroupOverview(key: string): void {
+  forgetActiveGroup(key)
 
   if ('unpublishOverviewContribution' in sdk && typeof sdk.unpublishOverviewContribution === 'function') {
     sdk.unpublishOverviewContribution(key)

@@ -124,15 +124,17 @@ export async function discoverCanonicalGroups(
 }
 
 /** Every live room on `route`, all pages. */
-export async function listCanonicalRooms(route: CanonicalGroupRoute): Promise<CanonicalRoom[]> {
+export async function listCanonicalRooms(route: CanonicalGroupRoute, signal?: AbortSignal): Promise<CanonicalRoom[]> {
   const rooms: CanonicalRoom[] = []
   let offset = 0
 
   for (;;) {
+    signal?.throwIfAborted()
     const page = await canonicalGroupRequest<{ rooms: CanonicalRoom[]; next_offset: number | null }>(
       route, 'groups.list', { limit: 100, offset }
     )
 
+    signal?.throwIfAborted()
     rooms.push(...page.rooms)
 
     if (page.next_offset === null) {break}

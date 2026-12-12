@@ -81,6 +81,41 @@ it('applies a page only from cursor+1, skipping events the view already holds', 
   expect(roomLogPageAfter(2, [message(3), message(5)])).toBeNull()
 })
 
+it.each(['groups.state', 'groups.log'])('stops paging and drops queued pushes after hiding during %s', async stage => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  serveRoom({ log: [message(1), message(2)], pageSize: 1, changeEvents: true })
+  const serve = request.getMockImplementation()!
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === stage) {await held}
+
+    return serve(...args)
+  })
+
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(request.mock.calls.some(call => call[1] === stage)).toBe(true))
+  emit('groups.changed')
+  view.rerender(<CanonicalGroupWorkspace binding={binding} visible={false} />)
+  await act(async () => { release() })
+  expect(logReads()).toEqual(stage === 'groups.log' ? [0] : [])
+  expect(stateReads()).toBe(1)
+})
+
+it('a reopened tab starts a fresh read immediately and ignores a late error from before it was hidden', async () => {
+  let fail!: (error: Error) => void
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? new Promise((_resolve, reject) => { fail = reject }) : {})
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  view.rerender(<CanonicalGroupWorkspace binding={binding} visible={false} />)
+  serveRoom({ log: [message(1)], changeEvents: true })
+  view.rerender(<CanonicalGroupWorkspace binding={binding} />)
+  expect(stateReads()).toBe(2)
+  await screen.findByText('m1')
+  await act(async () => { fail(new Error('timeout')) })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(stateReads()).toBe(2)
+})
+
 it('reads only what is new after the first refresh, across pages', async () => {
   const room = { log: [message(1), message(2), message(3)], changeEvents: true, pageSize: 2 }
   serveRoom(room)

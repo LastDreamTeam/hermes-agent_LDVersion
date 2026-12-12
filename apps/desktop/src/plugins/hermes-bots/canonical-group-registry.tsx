@@ -2,7 +2,7 @@ import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
 import type { CanonicalGroupMessages } from './canonical-group-locales'
-import { disbandCanonicalGroup, discoverCanonicalGroups, listCanonicalRooms } from './canonical-groups'
+import { disbandCanonicalGroup, listCanonicalRooms } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
 import { $groupChats, uniqueGroupChatName, updateGroupChat } from './group-chat'
 import { liveGroupChatNames } from './group-membership'
@@ -138,11 +138,13 @@ export function canonicalGroupBindingFor(
 export async function resolveCanonicalGroup(
   route: CanonicalGroupRoute,
   group: string,
-  origin: CanonicalGroupOrigin
+  origin: CanonicalGroupOrigin,
+  signal?: AbortSignal
 ): Promise<{ authority: CanonicalGroupRoute; room: CanonicalRoom } | null> {
   const parsed = canonicalGroupKeyRoute(group, origin)
   const authority = parsed ? { connectionId: parsed.connectionId, profile: parsed.profile } : route
-  const { rooms } = await discoverCanonicalGroups(authority)
+  // The execution gate already checked this authority's capabilities.
+  const rooms = await listCanonicalRooms(authority, signal)
   const room = parsed ? rooms.find(r => r.room_id === parsed.roomId) : rooms.find(r => r.name === group)
 
   return room ? { authority, room } : null

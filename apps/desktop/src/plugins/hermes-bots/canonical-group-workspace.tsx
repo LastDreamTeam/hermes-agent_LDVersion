@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -11,7 +11,7 @@ import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-gro
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
-import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
+import { publishGroupOverview, publishPendingGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
 import { canonicalGroupKey, endCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
 import { CanonicalGroupRoomSettingsDialog } from './canonical-group-room-settings'
@@ -113,6 +113,8 @@ function useGroupOverviewBridge({
   openMembers,
   openSettings,
   paneId,
+  preview,
+  readError,
   refreshAfterChange,
   roomKey,
   roomWorking,
@@ -129,6 +131,8 @@ function useGroupOverviewBridge({
   openMembers?: (trigger: HTMLElement) => void
   openSettings: () => void
   paneId?: string
+  preview: CanonicalRoom | null
+  readError: string
   refreshAfterChange: () => Promise<void>
   roomKey: string
   roomWorking: boolean
@@ -166,9 +170,15 @@ function useGroupOverviewBridge({
     onSaved: refreshAfterChange
   }
 
-  useEffect(() => {
-    if (!visible || !state?.room) {
+  useLayoutEffect(() => {
+    if (!visible) {
       unpublishGroupOverview(roomKey)
+
+      return
+    }
+
+    if (!state?.room) {
+      publishPendingGroupOverview(roomKey, paneId, preview, readError)
 
       return
     }
@@ -190,9 +200,9 @@ function useGroupOverviewBridge({
       statuses,
       working: roomWorking
     })
-  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible])
+  }, [binding, busy, canManageMembers, events, methods, paneId, preview, readError, roomKey, roomWorking, state, statuses, visible])
 
-  useEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
+  useLayoutEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
 
   const detailsOpen = portal ? (hasActiveOverviewKey ? activeOverviewKey === roomKey : overviewOpen) : settingsOpen
 
@@ -227,6 +237,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const labels = useCanonicalGroupLabels()
   const methods = useGroupMethods(binding, visible)
   const [state, setState] = useState<RoomState | null>(null)
+  const [preview, setPreview] = useState<CanonicalRoom | null>(null)
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
@@ -270,7 +281,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   useEffect(() => {
     alive.current = true
 
-    return () => { alive.current = false; revision.current++ }
+    return () => { alive.current = false }
   }, [])
 
   // Send stays locked until the journal is read: a pending intent must never be sent twice. A
@@ -310,7 +321,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
   // is new, not the whole room.
-  const applied = useRef<{ epoch?: number; log: RoomEvent[] }>({ log: [] })
+  const applied = useRef<{ epoch?: number; log: RoomEvent[] } | null>(null)
   const changeEvents = useRef(false)
 
   // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
@@ -323,10 +334,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const pollTimer = useRef<{ started: () => void; ended: (failed: boolean) => void } | null>(null)
 
   const refresh = (): Promise<void> => {
+    // One owner per visible lifetime. A response or push queued before hiding must not restart
+    // the old poll chain, even if this tab has since been shown again.
+    const owner = pollTimer.current
+
+    if (!owner || !alive.current) {return Promise.resolve()}
     const flight = reading.current
 
     if (flight) {
-      flight.next ??= flight.current.catch(() => undefined).then(() => alive.current ? refresh() : undefined)
+      flight.next ??= flight.current.catch(() => undefined).then(() => owner === pollTimer.current ? refresh() : undefined)
 
       return flight.next
     }
@@ -336,11 +352,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     let settle!: (outcome: Promise<void>) => void
     const read: RoomRead = { current: new Promise<void>(resolve => { settle = resolve }) }
     reading.current = read
-    pollTimer.current?.started()
-    settle(readRoom(read).then(
-      () => { pollTimer.current?.ended(false) },
+    const version = ++revision.current
+    const current = () => alive.current && version === revision.current && owner === pollTimer.current
+    owner.started()
+    settle(readRoom(read, current).then(
+      () => { if (current()) {owner.ended(false)} },
       error => {
-        pollTimer.current?.ended(true)
+        if (!current()) {return}
+        if (!read.answered) {setPreview(null)}
+        owner.ended(true)
 
         throw new Error(readFailure(error))
       }
@@ -358,11 +378,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
   // the applied prefix once instead of recopied per page.
-  const readLogAfter = async (cursor: number) => {
+  const readLogAfter = async (cursor: number, current: () => boolean) => {
     const pages: RoomEvent[][] = []
 
     for (;;) {
       const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
+      if (!current()) {return null}
       const fresh = roomLogPageAfter(cursor, page.events)
 
       // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
@@ -377,28 +398,45 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
   }
 
-  const readRoom = async (read: RoomRead) => {
-    const version = ++revision.current
+  const readRoom = async (read: RoomRead, current: () => boolean) => {
     const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    if (!current()) {return}
+    if (!snapshot.room || (snapshot.room.room_id && snapshot.room.room_id !== binding.roomId)) {throw new Error(labels.groupsUnreachable)}
     read.answered = true
-    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
+    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room
     const base = applied.current
     // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
     // starts it again, even when the new log is as long as the old.
-    let log = epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0) ? [] : base.log
+    const reset = !base || epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0)
+    let log = reset ? [] : base.log
 
     // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
     // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
     const cursor = log.at(-1)?.seq ?? 0
-    const pages = latest === cursor ? [] : await readLogAfter(cursor)
+    if (reset && latest !== cursor) {
+      // Show only metadata from this room's own state response. A re-host also invalidates
+      // the old transcript and its actions, even if the first page of the new log fails.
+      if (base) {
+        applied.current = null
+        setState(null)
+        setEvents([])
+      }
+
+      setPreview(snapshot.room)
+      setReadError('')
+    }
+
+    const pages = latest === cursor ? [] : await readLogAfter(cursor, current)
+    if (!pages) {return}
 
     // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
     log = pages.length ? log.concat(...pages) : log
 
-    if (alive.current && version === revision.current) {
+    if (current()) {
       // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
       applied.current = { epoch, log }
       changeEvents.current = snapshot.change_events === true
+      setPreview(null)
       setState(snapshot)
 
       // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
@@ -496,9 +534,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
     return () => {
       cancelled = true
-      revision.current++
       clearTimeout(timer)
       pollTimer.current = null
+      reading.current = null
       unsubscribe?.()
       unsubscribeReady?.()
       release?.()
@@ -805,6 +843,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     openMembers,
     openSettings: () => setSettingsOpen(true),
     paneId,
+    preview,
+    readError,
     refreshAfterChange,
     roomKey: canonicalGroupKey(binding, binding.roomId),
     roomWorking,
@@ -821,7 +861,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         canStop={!!driver && offersGroupSafetyMethod(methods, 'groups.stop')} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
         onChanged={() => void refreshAfterChange().catch(e => setReadError(readFailure(e)))} onDetails={toggleOverview}
         onDisband={end} onManageMembers={openMembers} onRename={rename} onReplaced={onReplaced} onStop={() => void stop()}
-        room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={roomWorking} />
+        preview={preview} room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={roomWorking} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
         notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
         readError={readError} unavailable={Boolean(state && !driver)} />

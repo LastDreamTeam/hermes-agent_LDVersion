@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { $overviewContributions, resolveActiveOverviewContribution } from '@/store/overview-contributions'
+
 import { $canonicalGroupBindings } from './canonical-group-registry'
 import { $botMeta } from './data'
 import { $groupChats, $groupChatWorkspace } from './group-chat'
@@ -69,7 +71,7 @@ function gateway(list: (params: Record<string, unknown>) => unknown) {
 
     if (method === 'groups.create') {return { room: { room_id: params.room_id, name: params.name, members: params.members } }}
 
-    if (method === 'groups.state') {return { room: { ...original, latest_seq: 0 }, driver_status: {} }}
+    if (method === 'groups.state') {return { room: { ...original, room_id: params.room_id, latest_seq: 0 }, driver_status: {} }}
 
     if (method === 'groups.log') {return { events: [] }}
 
@@ -78,6 +80,28 @@ function gateway(list: (params: Record<string, unknown>) => unknown) {
 }
 
 const methods = () => request.mock.calls.map(call => call[1])
+
+it('claims a restored tab during lookup and stops paginating when the tab is hidden', async () => {
+  const paneId = 'plugin-workspace:hermes-bots:group:restored'
+  const overview = () => resolveActiveOverviewContribution($overviewContributions.get(), paneId)
+  let release!: () => void
+  gateway(params => params.offset === 0
+    ? new Promise(resolve => { release = () => resolve({ rooms: [], next_offset: 1 }) })
+    : { rooms: [original], next_offset: null })
+  const view = await act(async () => render(<GroupChatWorkspace group="Team" members={roster} paneId={paneId} />))
+  expect(methods().filter(method => method === 'groups.list')).toHaveLength(1)
+  expect(overview()?.paneId).toBe(paneId)
+  view.rerender(<GroupChatWorkspace group="Team" members={roster} paneId={paneId} visible={false} />)
+  await act(async () => { release() })
+  expect(overview()).toBeNull()
+  expect(methods().filter(method => method === 'groups.list')).toHaveLength(1)
+  expect($canonicalGroupBindings.get()).toEqual({})
+
+  gateway(() => ({ rooms: [original], next_offset: null }))
+  await act(async () => { view.rerender(<GroupChatWorkspace group="Team" members={roster} paneId={paneId} />) })
+  expect(overview()?.key).toBe('canonical:local:default:room-original')
+  expect(methods().filter(method => method === 'groups.state')).toHaveLength(1)
+})
 
 it('adopts the existing gateway room by name instead of minting a fork', async () => {
   gateway(() => ({ rooms: [{ room_id: 'other', name: 'Elsewhere', members }, original], next_offset: null }))

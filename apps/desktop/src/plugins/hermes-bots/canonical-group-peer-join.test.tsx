@@ -68,7 +68,7 @@ function gateways({ home, peer, elsewhere = {}, routes = [] }: { home?: Handler;
     } as Record<string, unknown>)[method],
     local: (method, params) => home?.(method, params) ?? (method === 'groups.create' ? create(params) : ({
       'groups.capabilities': HOME, 'groups.log': { events: [] }, 'groups.peer.register': PEER_REGISTERED,
-      'groups.state': { room: state.ended ? { ...room, disbanded_at: 2 } : room, driver_status: { running: true, peer_routes: state.routes } }
+      'groups.state': { room: { ...room, room_id: params.room_id, ...(state.ended ? { disbanded_at: 2 } : {}) }, driver_status: { running: true, peer_routes: state.routes } }
     } as Record<string, unknown>)[method])
   })
 

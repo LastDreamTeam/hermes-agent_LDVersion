@@ -36,7 +36,7 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 import type { ClipboardEvent, DragEvent, ReactNode } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
@@ -47,6 +47,7 @@ import type { CanonicalGroupOrigin } from './canonical-group-registry'
 import {
   $canonicalGroupBindings,
   canonicalGroupBindingFor,
+  canonicalGroupKey,
   canonicalGroupKeyRoute,
   publishCanonicalGroup,
   refreshGatewayGroupRooms,
@@ -702,6 +703,27 @@ function GateEarlierMessages({ room, labels }: { room: GroupChatRoom | undefined
   </section>
 }
 
+// A restored tab can spend time resolving its gateway binding before the live room mounts.
+// Keep that tab's Overview separate from the previously focused agent, including lookup errors.
+function useGroupOverviewNotice({ paneId, visible = true }: GroupChatWorkspaceProps, message: string) {
+  useLayoutEffect(() => {
+    if (!visible || !message ||
+      !('publishOverviewContribution' in sdk) || typeof sdk.publishOverviewContribution !== 'function' ||
+      !('unpublishOverviewContribution' in sdk) || typeof sdk.unpublishOverviewContribution !== 'function') {return}
+
+    const key = `group-notice:${paneId ?? 'fallback'}`
+    sdk.publishOverviewContribution({
+      key,
+      paneId,
+      render: () => <section className="portal-overview" data-overview-kind="group">
+        <div className="portal-overview-inner"><p className="portal-overview-empty" role="status">{message}</p></div>
+      </section>
+    })
+
+    return () => sdk.unpublishOverviewContribution(key)
+  }, [message, paneId, visible])
+}
+
 function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   const intent = useRef<GroupCreationIntent>({})
   const b = useBots()
@@ -713,7 +735,8 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   const profile = props.owner?.profile ?? foregroundProfile
   const gateway = connectionId === foreground ? foregroundGateway : 'open'
   const activationEpoch = useGatewayActivationEpoch()
-  const source = JSON.stringify([connectionId, profile, gateway, activationEpoch])
+  const [capabilityAttempt, setCapabilityAttempt] = useState(0)
+  const source = JSON.stringify([connectionId, profile, gateway, activationEpoch, capabilityAttempt])
   const [capability, setCapability] = useState<{ source: string; mode: GroupExecutionMode; unavailable: GateUnavailable } | null>(null)
   const current = capability?.source === source ? capability : null
   const mode = current ? current.mode : 'checking'
@@ -723,33 +746,36 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   // onto it; only 'missing' (the authority answered, no such room) may offer creation.
   const [lookup, setLookup] = useState<{ source: string; status: GateLookup } | null>(null)
   const [lookupAttempt, setLookupAttempt] = useState(0)
-  const [capabilityAttempt, setCapabilityAttempt] = useState(0)
   const classicRoom = useValue($groupChats)[props.group]
   const lookupStatus = lookup?.source === source ? lookup.status : 'pending'
+  const ownerRoomId = props.owner?.roomId
+  const visible = props.visible !== false
   useEffect(() => {
-    if (mode !== 'canonical') {return}
-    let cancelled = false
+    if (!visible || mode !== 'canonical') {return}
+    const controller = new AbortController()
     setLookup({ source, status: 'pending' })
     setError('')
     const route = { connectionId: connectionId ?? '', profile }
     const origin = props.origin ?? 'name'
-    const lookupKey = props.owner ? `canonical:${encodeURIComponent(connectionId ?? '')}:${encodeURIComponent(profile)}:${props.owner.roomId}` : props.group
-    void resolveCanonicalGroup(route, lookupKey, props.owner ? 'key' : origin)
+    const lookupKey = ownerRoomId !== undefined ? canonicalGroupKey(route, ownerRoomId) : props.group
+    void resolveCanonicalGroup(route, lookupKey, ownerRoomId !== undefined ? 'key' : origin, controller.signal)
       .then(resolved => {
-        if (cancelled) {return}
+        if (controller.signal.aborted) {return}
 
         if (resolved) {publishCanonicalGroup(route, props.group, resolved, origin)} else {setLookup({ source, status: 'missing' })}
       })
       .catch(e => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLookup({ source, status: 'failed' })
           setError(e instanceof Error ? e.message : String(e))
         }
       })
 
-    return () => { cancelled = true }
-  }, [mode, source, props.group, props.origin, lookupAttempt, connectionId, profile, props.owner])
+    return () => controller.abort()
+  }, [visible, mode, source, props.group, props.origin, lookupAttempt, connectionId, profile, ownerRoomId])
   useEffect(() => {
+    // Hiding a retained tab must not unmount an already resolved classic room.
+    if (!visible || current) {return}
     let cancelled = false
     setCapability(null)
     setError('')
@@ -770,7 +796,7 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
       })
 
     return () => { cancelled = true }
-  }, [connectionId, profile, gateway, source, capabilityAttempt])
+  }, [visible, current, connectionId, profile, gateway, source])
 
   const route = { connectionId: connectionId ?? '', profile }
 
@@ -781,6 +807,7 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
     canonical: b.canonical, open: t.gatewayGroupOpen, recorded: groupRoomRecorded(classicRoom),
     updateRequired: b.crossGateway.ownerUpdateRequired(place) })
 
+  useGroupOverviewNotice(props, plan.message)
   if (plan.classic) {return <LegacyGroupChatWorkspace {...props} />}
   const { canCreate } = plan
 
@@ -815,7 +842,9 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   </div>
 }
 
-function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: GroupChatWorkspaceProps) {
+function LegacyGroupChatWorkspace(props: GroupChatWorkspaceProps) {
+  const { group, members, onBack, visible = true } = props
+  useGroupOverviewNotice(props, group)
   const { locale } = useI18n()
   const b = useBots()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)

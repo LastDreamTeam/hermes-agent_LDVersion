@@ -17,6 +17,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { ConfirmDialog } = await import('@/components/ui/confirm-dialog')
 
   return { ...await pluginSdkMock(gateway.host), atom, useValue: useStore, ConfirmDialog,
+    ...await import('@/store/overview-contributions'),
     Dialog: ({ children, open }: { children: ReactNode; open: boolean }) => (open ? <div role="dialog">{children}</div> : null),
     DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -30,6 +31,8 @@ vi.mock('@hermes/plugin-sdk', async () => {
     RowButton: (p: ComponentProps<'button'>) => <button type="button" {...p} />,
     host: { ...gateway.host, requestProfile: request, toggleOverviewPane } }
 })
+
+import { $overviewContributions, resolveActiveOverviewContribution } from '@/store/overview-contributions'
 
 import { $groupOverviews } from './canonical-group-overview'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
@@ -46,6 +49,60 @@ afterEach(() => {
   $groupOverviews.set({})
   localStorage.clear()
   window.hermesDesktop = originalDesktop
+})
+
+it('owns Overview immediately and shows only read-only room metadata while the log is pending or fails', async () => {
+  portalMode.value = true
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'slow', roomName: 'Unverified title' }
+  const paneId = 'plugin-workspace:hermes-bots:group:slow'
+  const overview = () => resolveActiveOverviewContribution($overviewContributions.get(), paneId)
+  let release!: () => void
+  let failLog!: (error: Error) => void
+  request.mockImplementation(async (_route, method) => {
+    if (method === 'groups.state') {
+      await new Promise<void>(resolve => { release = resolve })
+
+      return { room: { room_id: 'slow', name: 'Team', latest_seq: 1, members: [
+        { member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }
+      ] }, context: {}, driver_status: {} }
+    }
+
+    if (method === 'groups.log') {return new Promise((_resolve, reject) => { failLog = reject })}
+
+    return {}
+  })
+
+  const view = render(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
+  expect(overview()?.paneId).toBe(paneId)
+  const panel = render(overview()!.render())
+  expect(panel.container.textContent).toBe('Loading group…')
+  await act(async () => { release() })
+  panel.rerender(overview()!.render())
+  expect(panel.container.textContent).toContain('Team')
+  expect(panel.container.textContent).toContain('Ops')
+  expect(view.container.querySelector('[data-room-header]')?.textContent).toContain('Team')
+  expect(panel.container.querySelector('button')).toBeNull()
+  expect($groupOverviews.get()).toEqual({})
+  await act(async () => { failLog(new Error('timeout')) })
+  panel.rerender(overview()!.render())
+  expect(panel.container.textContent).toContain('Team')
+  expect(panel.container.textContent).toContain('didn’t answer in time')
+  expect($groupOverviews.get()).toEqual({})
+  view.unmount()
+  expect(overview()).toBeNull()
+})
+
+it('never previews a state reply for another room or reads its history', async () => {
+  portalMode.value = true
+  const paneId = 'plugin-workspace:hermes-bots:group:expected'
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { room_id: 'other', name: 'Wrong room', members: [] } } : {})
+  render(<CanonicalGroupWorkspace binding={{ connectionId: 'local', profile: 'team', roomId: 'expected' }} paneId={paneId} />)
+  await screen.findByRole('alert')
+  const panel = render(resolveActiveOverviewContribution($overviewContributions.get(), paneId)!.render())
+  expect(panel.container.textContent).not.toContain('Wrong room')
+  expect($groupOverviews.get()).toEqual({})
+  expect(request.mock.calls.some(call => call[1] === 'groups.log')).toBe(false)
 })
 
 it('opens Group chat settings directly from the room title in Classic (!portal)', async () => {

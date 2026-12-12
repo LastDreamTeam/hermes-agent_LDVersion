@@ -122,6 +122,7 @@ interface CanonicalGroupHeaderProps {
   onManageMembers?: (trigger: HTMLElement) => void
   onRename: (name: string) => void
   onStop: () => void
+  preview?: CanonicalRoom | null
   room?: CanonicalRoom
   stopping: boolean
   statuses: Map<string, MemberStatus>
@@ -146,6 +147,7 @@ export function CanonicalGroupHeader({
   onManageMembers,
   onRename,
   onStop,
+  preview,
   room,
   statuses,
   stopping,
@@ -153,6 +155,7 @@ export function CanonicalGroupHeader({
 }: CanonicalGroupHeaderProps) {
   const portal = usePortalShell?.() ?? false
   const labels = useCanonicalGroupLabels()
+  const displayRoom = room ?? preview ?? undefined
   const peerStates = peerMemberStates(room?.members, driver?.peer_routes)
   const badges: Record<string, string> = {
     missing: labels.peerNotJoinedBadge,
@@ -183,7 +186,7 @@ export function CanonicalGroupHeader({
 
   const headerContent = portal
     ? <PortalGroupHeaderBar
-        busy={busy}
+        busy={busy || !room}
         canRename={canRename}
         canStop={canStop}
         connectionId={binding.connectionId}
@@ -199,13 +202,13 @@ export function CanonicalGroupHeader({
         onStartRename={() => setRenaming(room?.name ?? '')}
         onStop={onStop}
         peerStates={peerStates}
-        room={room}
+        room={displayRoom}
         statuses={statuses}
         stopping={stopping}
         working={working}
       />
     : <RoomHeader backLabel={labels.back} onBack={onBack} onStop={canStop ? onStop : undefined} onTitle={onDetails}
-        stopDisabled={stopping} stopLabel={labels.stopGroup} title={room?.name || labels.loadingGroup} titleExpanded={detailsOpen} titleLabel={labels.groupDetails} trailing={<>
+        stopDisabled={stopping} stopLabel={labels.stopGroup} title={displayRoom?.name || labels.loadingGroup} titleExpanded={detailsOpen} titleLabel={labels.groupDetails} trailing={<>
           {onManageMembers && <Button onClick={event => onManageMembers(event.currentTarget)} size="xs" variant="ghost">
             <Codicon name="organization" />{labels.manageMembers}
           </Button>}
@@ -213,7 +216,7 @@ export function CanonicalGroupHeader({
           {disbandable && action(labels.disband, 'trash', () => setEnding(true), busy || !room)}
         </>}
         working={working}>
-        <CanonicalGroupRoster connectionId={binding.connectionId} label={labels.members} labels={labels} members={room?.members} peerBadges={peerBadges} statuses={statuses} />
+        <CanonicalGroupRoster connectionId={binding.connectionId} label={labels.members} labels={labels} members={displayRoom?.members} peerBadges={peerBadges} statuses={statuses} />
         <CanonicalGroupAttention driver={driver} labels={labels} />
       </RoomHeader>
 

@@ -154,6 +154,15 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> tuple[str, b
     return None if status in ("behind", "diverged") else (head, status in ("ahead", "identical"))
 
 
+def _main_channel_branch(repository: str, git_cmd, cwd) -> str:
+    """On an LDVersion production checkout, follow its maintained branch for checks and upgrades."""
+    if repository.lower() == "lastdreamteam/hermes-agent_ldversion" and git_cmd and cwd is not None:
+        head = _probe(git_cmd, cwd, "symbolic-ref", "--quiet", "HEAD")
+        if head is not None and head.returncode == 0 and head.stdout.strip() == "refs/heads/main_ld":
+            return "main_ld"
+    return "main"
+
+
 def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=None) -> SourceTarget:
     from hermes_cli.release_channels import validate_name
 
@@ -165,7 +174,7 @@ def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=N
         # main IS the git branch. No R2 record is read: none was ever published, and a
         # network that answers it with 403 instead of 404 (regional WAFs) must not stop
         # an install from following the branch it is on.
-        return SourceTarget(channel, channel, repository, branch="main")
+        return SourceTarget(channel, channel, repository, branch=_main_channel_branch(repository, git_cmd, cwd))
     resolved = _resolve_channel(channel, repository)
     terminal = resolved.terminal
     if terminal["repository"].lower() != repository.lower():

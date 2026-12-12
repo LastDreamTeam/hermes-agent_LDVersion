@@ -1466,7 +1466,7 @@ describe('applyBackendUpdate recovery', () => {
     getActionStatusSpy.mockRejectedValueOnce(new Error('ECONNRESET')).mockResolvedValue(running)
 
     const promise = applyBackendUpdate()
-    await vi.advanceTimersByTimeAsync(6 * 60 * 1000 + 1500)
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000 + 1500)
 
     await expect(promise).resolves.toMatchObject({ error: 'apply-failed', ok: false })
     expect($backendUpdateApply.get().stage).toBe('error')
@@ -1503,6 +1503,8 @@ describe('applyBackendUpdate recovery', () => {
 
     const promise = applyBackendUpdate()
     await vi.advanceTimersByTimeAsync(6 * 60 * 1000 + 1500)
+    expect($backendUpdateApply.get().stage).not.toBe('error')
+    await vi.advanceTimersByTimeAsync(14 * 60 * 1000)
     await expect(promise).resolves.toMatchObject({ ok: false, error: 'apply-failed' })
     expect($backendUpdateApply.get().stage).toBe('error')
   })
@@ -1622,7 +1624,7 @@ describe('applyBackendUpdate recovery', () => {
     updateHermesSpy.mockResolvedValue({ action_id: 'b'.repeat(32), ok: true, name: 'hermes-update', pid: 1 })
     getActionStatusSpy.mockResolvedValue(receipt('a'.repeat(32)))
     const foreign = applyBackendUpdate()
-    await vi.advanceTimersByTimeAsync(6 * 60 * 1000 + 1500)
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000 + 1500)
     await expect(foreign).resolves.toMatchObject({ ok: false })
 
     getActionStatusSpy.mockResolvedValue(receipt('b'.repeat(32)))

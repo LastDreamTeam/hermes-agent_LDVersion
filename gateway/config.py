@@ -946,17 +946,20 @@ def load_gateway_config(*, strict: bool = False) -> GatewayConfig:
     _home = get_hermes_home()
     version = gate_config_version()
     gw_data = config_loader.load_legacy_gateway_json(_home)
+    # Discovery may read the bridged environment during plugin initialization. Never
+    # join the discovery worker from inside the transaction holding YAML_ENV_LOCK.
+    discovered = config_loader.discover_yaml_plugins()
     # One transaction through typed construction, overrides and validation: the runner's authorization
     # reads the bridged env, so a load that fails after the YAML overlay must not leave its writes.
     with yaml_env_transaction():
-        config = _load_gateway_config_layers(_home, gw_data, strict)
+        config = _load_gateway_config_layers(_home, gw_data, strict, discovered)
     for platform_config in config.platforms.values():
         platform_config.loaded_version = version
     config.loaded_from_home = True
     return config
 
 
-def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool) -> GatewayConfig:
+def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool, discovered: bool) -> GatewayConfig:
     from gateway import config_loader
     from gateway.platforms._shared import abort_yaml_env_refresh
     # Platform settings → env vars live in each plugin's apply_yaml_config_fn hook (#41112 / #3823 / #25443).
@@ -965,7 +968,7 @@ def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool) -> Gat
     layered = copy.deepcopy(gw_data)
 
     def overlay() -> dict:
-        config_loader.load_yaml_layer(_home, layered)
+        config_loader.load_yaml_layer(_home, layered, discovered=discovered)
         return layered
 
     def legacy_only() -> dict:
@@ -973,7 +976,7 @@ def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool) -> Gat
         return gw_data
 
     config = GatewayConfig.from_dict(config_loader.with_yaml_fallback(_home, overlay, legacy_only, strict=strict))
-    _apply_env_overrides(config)
+    _apply_env_overrides(config, discovered=discovered)
     _validate_gateway_config(config)
     return config
 
@@ -1009,7 +1012,7 @@ def _validate_gateway_config(config: GatewayConfig) -> None:
             pconfig.enabled = False
 
 
-def _apply_env_overrides(config: GatewayConfig) -> None:
+def _apply_env_overrides(config: GatewayConfig, *, discovered: bool | None = None) -> None:
     """Apply environment variable overrides to config (see ``gateway.config_env``)."""
     from gateway.config_env import _apply_env_overrides as _impl
-    _impl(config)
+    _impl(config, discovered=discovered)

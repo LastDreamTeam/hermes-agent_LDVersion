@@ -21,6 +21,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager, suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -514,10 +515,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 # not come back (disabled, removed, or omitted from this discovery pass) so e.g. a disabled
                 # auth plugin's provider does not stay live process-wide until restart. See #91701.
                 self._evict_stale_persistent_registrations()
-                # load_hermes_dotenv() ran at import, before plugin secret sources existed: re-pull.
-                # Plugin secret sources register during discover; the initial load_hermes_dotenv() already
-                # ran at import time. Re-pull so the first process sees plugin backends (tracking #64177).
-                self._refresh_secret_sources_after_discovery()
                 if force:
                     # config.yaml shell hooks / outbound webhooks live in ``_hooks`` but are
                     # config-owned; unload() wiped them and cannot restore them.
@@ -539,6 +536,17 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             ]
             loaded_before_keys = frozenset(loaded_before)
             del loaded_before, loaded_after
+            generation = self._discovery_generation = object()
+        # Secret providers can read the bridged environment, whose lock a platform
+        # config load may already hold while materializing a deferred plugin.
+        try:
+            with _plugin_home_scope(self.owner_home):
+                self._refresh_secret_sources_after_discovery()
+        except BaseException:
+            with self._discovery_lock:
+                if self._discovery_generation is generation:
+                    self._discovered = False
+            raise
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
         self._notify_plugin_loaded(loaded_before_keys)
         if reloaded_keys:
@@ -1030,7 +1038,10 @@ def start_background_plugin_discovery() -> None:
             except Exception:
                 logger.warning("background plugin discovery failed", exc_info=True)
 
-        _background_discovery_thread = threading.Thread(target=_run, name="plugin-discovery", daemon=True)
+        context = copy_context()
+        _background_discovery_thread = threading.Thread(
+            target=context.run, args=(_run,), name="plugin-discovery", daemon=True)
+        _background_discovery_thread.plugin_manager = manager
         _background_discovery_thread.start()
 
 
@@ -1040,6 +1051,8 @@ def _join_background_discovery(timeout: float = 30.0) -> bool:
     t = _background_discovery_thread
     if t is None or not t.is_alive() or t is threading.current_thread() or in_plugin_load_worker():
         return False
+    if getattr(t, "plugin_manager", None) is not None and t.plugin_manager is not get_plugin_manager():
+        return False  # A named profile need not wait for the launch profile's discovery.
     t.join(timeout=timeout)
     return t.is_alive()
 
@@ -1502,10 +1515,41 @@ def get_plugin_error_classification(
     return winner
 
 
+def _registry_ready(manager: PluginManager) -> bool:
+    # _discovered is set BEFORE scanning for re-entrant imports. Check the lock
+    # without blocking the loop so a concurrent sweep cannot look like a warm hit.
+    if not manager._discovered or not manager._discovery_lock.acquire(blocking=False):
+        return False
+    try:
+        return manager._discovered
+    finally:
+        manager._discovery_lock.release()
+
+
 def _ensure_plugins_discovered(force: bool = False) -> PluginManager:
     """Return the global manager after idempotent (or ``force``d) discovery."""
     manager = get_plugin_manager()
+    if not force and _registry_ready(manager):
+        return manager
+    if not force:
+        # Join an in-flight background scan rather than racing a second full sweep and then
+        # blocking on the discovery lock it holds for its remainder.
+        _join_background_discovery()
     manager.discover_and_load(force=force)
+    return manager
+
+
+async def _ensure_plugins_discovered_async(force: bool = False) -> PluginManager:
+    """Async counterpart of :func:`_ensure_plugins_discovered` for event-loop callers.
+
+    Discovery walks plugin directories and imports everything it finds — seconds under memory
+    pressure — so a late on-loop consumer must not pay it on the loop: an in-flight background
+    scan is joined from a worker thread, and a cold registry is discovered there too. A warm
+    registry returns without a thread hop."""
+    manager = get_plugin_manager()
+    if not force and _registry_ready(manager):
+        return manager
+    await asyncio.to_thread(discover_plugins, force)
     return manager
 
 
@@ -1520,6 +1564,12 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     return entry["handler"] if entry else None
 
 
+async def get_plugin_command_handler_async(name: str) -> Optional[Callable]:
+    """Async :func:`get_plugin_command_handler`: the same lookup with discovery off the loop."""
+    await _ensure_plugins_discovered_async()
+    return get_plugin_command_handler(name)
+
+
 def registered_plugin_command(name: str) -> Optional[str]:
     """The registered plugin command typed as *name* (a handler answers it), else None: the exact
     spelling, then the case-insensitive and ``_``/``-`` match (:func:`registered_command_key`), then
@@ -1528,9 +1578,23 @@ def registered_plugin_command(name: str) -> Optional[str]:
     return next((key for key in dict.fromkeys(candidates) if key and get_plugin_command_handler(key)), None)
 
 
+async def registered_plugin_command_async(name: str) -> Optional[str]:
+    """Async :func:`registered_plugin_command`: the same resolution with discovery off the loop."""
+    candidates = (name, registered_command_key(await get_plugin_commands_async(), name), name.replace("_", "-"))
+    for key in dict.fromkeys(candidates):
+        if key and await get_plugin_command_handler_async(key):
+            return key
+    return None
+
+
 def get_plugin_commands() -> dict[str, dict]:
     """Plugin commands dict (name -> {handler, description, plugin}) after idempotent discovery."""
     return _ensure_plugins_discovered()._plugin_commands
+
+
+async def get_plugin_commands_async() -> dict[str, dict]:
+    """Async :func:`get_plugin_commands`: the same registry with discovery off the loop."""
+    return (await _ensure_plugins_discovered_async())._plugin_commands
 
 
 def plugin_command_runs_mid_turn(registered: str | None) -> bool:

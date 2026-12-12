@@ -747,13 +747,16 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
 
 
 def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_user_message: Any,
-                       should_review_memory: bool, final_response: Any) -> dict[str, Any]:
+                       should_review_memory: bool, final_response: Any, local_notice: bool = False) -> dict[str, Any]:
     """Post-turn bookkeeping mirroring the chat_completions loop; returns usage fields.
     ``final_response`` is the reply after ``transform_llm_output``: memory keeps what the user got."""
     # run_conversation() already bumped _turns_since_memory / _user_turn_count; only _iters_since_skill is ours.
     agent._iters_since_skill = getattr(agent, "_iters_since_skill", 0) + turn.tool_iterations
     _record_codex_app_server_compaction(agent, turn)
     usage_result = _record_codex_app_server_usage(agent, turn, messages=messages)
+    # A local delivery notice is not model output. Don't seed memory or start a review agent with it.
+    if local_notice:
+        return usage_result
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
                             and "skill_manage" in agent.valid_tool_names)
@@ -794,6 +797,31 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
             "pre_transform_response": public_pre_transform(agent, pre_transform)}
 
 
+def _finish_empty_codex_tool_reply(agent, turn) -> bool:
+    """Do not send a summary prompt to the same tool-capable thread (#167843).
+
+    A second turn could execute a command or an MCP call again. Report only the observed
+    number of tool results, never their payloads or an inferred success.
+    """
+    if (not turn.tool_iterations or (turn.final_text or "").strip() or turn.interrupted
+            or turn.error is not None or getattr(turn, "should_retire", False)):
+        return False
+    if getattr(agent, "_interrupt_requested", False):
+        turn.interrupted = True
+        return False
+    from agent.i18n import get_language
+    count = turn.tool_iterations
+    if get_language().startswith("zh"):
+        text = f"已收到 {count} 条工具结果，但 Codex 没有给出最终答复。为避免重复操作，我没有重新调用工具。"
+    else:
+        text = (f"Received {count} tool result{'s' if count != 1 else ''}, but Codex returned no final answer. "
+                "I did not repeat the tool calls.")
+    logger.warning("codex app-server returned no final answer after %d tool results", count)
+    turn.projected_messages.append({"role": "assistant", "content": text})
+    turn.final_text = text
+    return True
+
+
 def run_codex_app_server_turn(agent, *, user_message: str, original_user_message: Any, messages: list[dict[str, Any]],
                               effective_task_id: str, should_review_memory: bool = False,
                               turn_id: Any = None) -> dict[str, Any]:
@@ -820,6 +848,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
+    local_notice = _finish_empty_codex_tool_reply(agent, turn)
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
     # silence alone no longer retires — it only logs a warning (#112928).
@@ -833,7 +862,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         _store_codex_thread_id(agent, turn.thread_id)
     usage_result = _finish_codex_turn(
         agent, turn, messages, original_user_message=original_user_message, should_review_memory=should_review_memory,
-        final_response=reply["final_response"],
+        final_response=reply["final_response"], local_notice=local_notice,
     )
     return _turn_result(
         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,

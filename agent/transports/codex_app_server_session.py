@@ -448,14 +448,20 @@ class CodexAppServerSession:
         _apply_accounting_notification(result, note)
         self._track_pending_file_change(note)
         projection = projector.project(note)
-        if projection.messages:
-            result.projected_messages.extend(projection.messages)
+        if result.tool_iterations and projection.final_text is not None and not projection.final_text.strip():
+            # A trailing empty item must not erase an earlier real final answer.
+            return projection, False
+        result.projected_messages.extend(projection.messages)
         if projection.is_tool_iteration:
             result.tool_iterations += 1
+            # A message before a tool call is progress, not the answer to that call.
+            result.final_text = ""
         aborted = False
         if projection.final_text is not None:
             # Multiple agentMessage items per turn: the last one is canonical.
-            result.final_text = projection.final_text
+            phase = ((note.get("params") or {}).get("item") or {}).get("phase")
+            if not result.tool_iterations or phase not in ("commentary", "analysis"):
+                result.final_text = projection.final_text
             aborted = _has_turn_aborted_marker(projection.final_text)
             if aborted:
                 result.interrupted = True
@@ -559,9 +565,23 @@ class CodexAppServerSession:
                 return aborted
             turn_obj = (note.get("params") or {}).get("turn") or {}
             turn_status = turn_obj.get("status")
-            if turn_status and turn_status not in {"completed", "interrupted"} and turn_obj.get("error"):
-                err_msg = _format_responses_error(turn_obj["error"], str(turn_status))
+            if turn_status == "interrupted":
+                result.interrupted = True
+            elif turn_obj.get("error") or (turn_status and turn_status != "completed"):
+                err_msg = _format_responses_error(turn_obj.get("error"), str(turn_status))
                 self._set_classified_error(result, f"turn ended status={turn_status}", err_msg, err_msg)
+            elif (turn_status == "completed" and result.tool_iterations and not result.final_text.strip()
+                  and result.turn_id and turn_obj.get("id") == result.turn_id):
+                # A terminal snapshot may contain a final message whose item/completed was missing.
+                # Only project the final text from this turn, never replay its tool items or inputs.
+                items = turn_obj.get("items")
+                last = items[-1] if isinstance(items, list) and items else None
+                if (isinstance(last, dict) and last.get("type") == "agentMessage"
+                        and last.get("phase") in (None, "final_answer", "finalAnswer")
+                        and isinstance(last.get("text"), str) and last["text"].strip()):
+                    final = {"method": "item/completed", "params": {"item": last}}
+                    if _notification_belongs_to_turn(final, thread_id=self._thread_id, turn_id=result.turn_id):
+                        self._absorb_notification(result, projector, final)
             return True
 
         self._drive_turn(

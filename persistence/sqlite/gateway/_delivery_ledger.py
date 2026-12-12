@@ -169,6 +169,16 @@ class DeliveryObligationVerbs:
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "delivered")
 
+    def abandon_stopped_obligation(self, *, obligation_id: str, owner: OwnerStamp) -> None:
+        def _do(conn):
+            conn.execute(
+                """UPDATE delivery_obligations SET state='abandoned', updated_at=?, last_error='stopped'
+                   WHERE obligation_id=? AND state IN ('pending','attempting','failed')
+                     AND owner_pid IS ? AND owner_started_at IS ?""",
+                (time.time(), obligation_id, owner.pid, owner.started_at))
+        with translated():
+            self._obligation_write(_do)
+
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "failed", error=error)
 

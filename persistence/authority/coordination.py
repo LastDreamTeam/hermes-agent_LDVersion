@@ -602,6 +602,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """State ``delivered``, ``updated_at`` now, error cleared."""
         ...
 
+    def abandon_stopped_obligation(self, *, obligation_id: str, owner: OwnerStamp) -> None:
+        """An accepted interrupt retires only this process's unfinished delivery."""
+        ...
+
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
         """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
         ...

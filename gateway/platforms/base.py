@@ -433,7 +433,7 @@ from gateway.platforms.helpers import (
     typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
+    FinalTextDeliveries, finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (
     approval_timeout_seconds, ea_action_labels, ea_default_reason_text, ea_header_text,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
@@ -1851,6 +1851,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self._text_debounce: dict[str, TextDebounceState] = {}
         # handle_message() tasks; shutdown cancels them so a replaced gateway stops working.
         self._background_tasks: set[asyncio.Task] = set()
+        self._final_text_deliveries = FinalTextDeliveries()
         # Post-delivery one-shots per session_key: bare callback (legacy) or ``(generation,
         # callback)`` so a stale run can't clear a fresher run's callback.
         self._post_delivery_callbacks: dict[str, Any] = {}
@@ -3748,6 +3749,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if task is not None and not task.done():
             logger.debug("[%s] Cancelling active processing for session %s", self.name, session_key)
             self._expected_cancelled_tasks.add(task)
+            self._final_text_deliveries.stop(task)
             task.cancel()
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
@@ -4071,13 +4073,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *,
         reply_to: Optional[str], is_ephemeral_response: bool = False,
     ) -> "tuple[SendResult, BasePlatformAdapter]":
-        """The delivery-ledger bracket every final text goes through, on the CURRENT transport
-        (a reconnect may have replaced this adapter): record the obligation before the send,
-        send with retry, finalize from the result — so a refused final (flood control, a dead
-        transport) leaves a ledger row the boot sweep / runtime redelivery can act on. ``event``
-        supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
-        Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
-        (an ephemeral delete must go to the same transport)."""
+        """Ledger the final on the current transport, which can change after a reconnect.
+        Return the owner of the result's message id so ephemeral deletes use that same adapter."""
         return await send_ledgered_final(self, event, session_key, text_content, metadata,
                                          reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
 
@@ -4321,8 +4318,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
                 if text_content and not _tts_caption_delivered:
-                    await self._send_final_text(
-                        event, session_key, text_content, _final_thread_metadata,
+                    await self._final_text_deliveries.deliver(
+                        self._send_final_text, event, session_key, text_content, _final_thread_metadata,
                         is_ephemeral_response, _ephemeral_ttl, _record_delivery)
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
@@ -4484,6 +4481,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                "releasing tracking and letting them unwind in the background",
                                self.name, sum(not t.done() for t in tasks))
                 break
+        await self._final_text_deliveries.drain()
         with contextlib.suppress(Exception):  # flush pending messages to disk before clearing
             from gateway.shutdown_flush import flush_pending_to_file
             flush_pending_to_file(self._pending_messages, reason="adapter_shutdown")

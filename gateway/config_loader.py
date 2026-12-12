@@ -603,15 +603,28 @@ def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> An
     return data[key] if key in data else _coerce_dict(data.get("gateway")).get(key)
 
 
-def load_yaml_layer(home: Path, gw_data: dict) -> None:
+def discover_yaml_plugins() -> bool:
+    """Run once before the outermost YAML transaction, even for standalone layer reads."""
+    try:
+        from hermes_cli.plugins import discover_plugins
+        discover_plugins()
+    except Exception:
+        logger.debug("plugin discovery skipped before YAML layer", exc_info=True)
+        return False
+    return True
+
+
+def load_yaml_layer(home: Path, gw_data: dict, *, discovered: bool | None = None) -> None:
     """Overlay YAML and retract missing bridge-owned settings only after a successful load."""
     from gateway.platforms._shared import yaml_env_refresh
 
+    if discovered is None:
+        discovered = discover_yaml_plugins()
     with yaml_env_refresh():
-        _load_yaml_layer(home, gw_data)
+        _load_yaml_layer(home, gw_data, discovered)
 
 
-def _load_yaml_layer(home: Path, gw_data: dict) -> None:
+def _load_yaml_layer(home: Path, gw_data: dict, discovered: bool) -> None:
     """Overlay ``read_yaml_layers`` onto *gw_data* in place. Raises on any failure (caller warns + falls back)."""
     yaml_cfg = read_yaml_layers(home)
     if not yaml_cfg:
@@ -626,14 +639,11 @@ def _load_yaml_layer(home: Path, gw_data: dict) -> None:
     moved = frozenset(f.platform for f in LEFT_CORE if f.platform)
     platforms_data = merge_platform_sections(yaml_cfg, gateway_section, gw_data, also=moved)
 
-    try:
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()  # idempotent
+    if discovered:
         from gateway.platform_registry import platform_registry as registry
-    except Exception as e:
+    else:
         from gateway.platforms._shared import cancel_yaml_env_refresh
         cancel_yaml_env_refresh()
-        logger.debug("plugin discovery skipped: %s", e, exc_info=True)
         registry = None
 
     # Only platforms this profile configures (a block above, a gateway.json row, their env/.env) are

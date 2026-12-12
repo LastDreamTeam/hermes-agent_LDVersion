@@ -271,6 +271,14 @@ def mark_delivered(obligation_id: str) -> None:
         store.coordination.mark_obligation_delivered(obligation_id=obligation_id)
 
 
+def abandon_stopped(obligation_id: str) -> None:
+    """An accepted stop must not turn into a missed-reply replay on the next boot."""
+    pid, started = _owner_stamp()
+    with _DB_LOCK, _store() as store:
+        store.coordination.abandon_stopped_obligation(
+            obligation_id=obligation_id, owner=OwnerStamp(pid=pid, started_at=started))
+
+
 def mark_failed(obligation_id: str, error: str = "") -> None:
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)

@@ -276,9 +276,11 @@ class TestLifecycle:
             assert method == "thread/resume"
             raise failure
 
+        def next_client(**kwargs) -> Any:
+            return next(clients)
+
         stalled._request_handler = fail_resume
-        session = CodexAppServerSession(client_factory=lambda **kw: next(clients), resume_thread_id="old",
-                                        history_seed="previous answer")
+        session = CodexAppServerSession(client_factory=next_client, resume_thread_id="old", history_seed="previous answer")
         notices = []
         agent = SimpleNamespace(_codex_session=session, _emit_diagnostic_status=notices.append)
         assert _start_codex_thread(agent) == "thread-fake-001"

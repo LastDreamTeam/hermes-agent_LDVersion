@@ -234,14 +234,17 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
             )
 
 
-def _configured_plugin_entries(config: GatewayConfig) -> list:
+def _configured_plugin_entries(config: GatewayConfig, discovered: bool | None = None) -> list:
     """Plugin entries with activation evidence (config block, env/.env, credential pool); only those
     are imported — an unconfigured adapter has nothing to enable. See gateway.platform_activation.
     config.yaml blocks already materialized their adapters in load_yaml_layer (and every merged
     block is in config.platforms), so the YAML is not parsed a second time here."""
     try:
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()  # idempotent
+        if discovered is False:
+            return []  # Never retry a failed scan under the outer YAML transaction.
+        if discovered is None:
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()
         from gateway.platform_registry import platform_registry
         from gateway.platform_activation import configured_plugin_entries
         return configured_plugin_entries(platform_registry, yaml_cfg={}, platform_names=config.platforms)
@@ -366,7 +369,8 @@ def _scrub_explicit_markers(config: GatewayConfig) -> None:
         platform_config.extra.pop("_enabled_explicit", None)
 
 
-def _apply_env_overrides(config: GatewayConfig, *, only: Optional[Platform] = None) -> None:
+def _apply_env_overrides(config: GatewayConfig, *, only: Optional[Platform] = None,
+                         discovered: bool | None = None) -> None:
     """Apply environment variable overrides to *config*.
 
     Order: plugin platforms' declared env rows, then the core-only rows (api_server, webhook,
@@ -376,7 +380,7 @@ def _apply_env_overrides(config: GatewayConfig, *, only: Optional[Platform] = No
     (no per-call manifest scan; see ``builtin_platform_status``).
     """
     if only is None:
-        entries = _configured_plugin_entries(config)
+        entries = _configured_plugin_entries(config, discovered)
     else:
         entry = _discovered_registry_entry(only)
         entries = [entry] if entry is not None else []

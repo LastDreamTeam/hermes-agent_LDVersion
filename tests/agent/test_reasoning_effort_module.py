@@ -154,6 +154,10 @@ class TestCodexVocabulary:
         assert codex_supported_efforts("gpt-5.6-codex") is CODEX_GPT56_EFFORTS
         assert codex_supported_efforts("gpt-5.5") is CODEX_LEGACY_EFFORTS
         assert codex_supported_efforts("o5-pro") is CODEX_LEGACY_EFFORTS
+        for slug in ("openai-codex/gpt-6.3-astra", "gpt-6.3-astra-900k"):
+            astra = codex_supported_efforts(slug)
+            assert clamp_effort("none", astra) == "low"
+            assert clamp_effort("max", astra) == "max"
         # The consequential clamps:
         assert clamp_effort("max", CODEX_GPT56_EFFORTS) == "max"
         assert clamp_effort("max", CODEX_LEGACY_EFFORTS) == "xhigh"

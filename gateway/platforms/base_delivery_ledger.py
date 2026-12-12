@@ -7,11 +7,71 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
 import logging
+import weakref
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
 
 logger = logging.getLogger("gateway.platforms.base")
+
+
+@dataclass
+class _FinalTextDelivery:
+    """Only an accepted stop of the owning turn interrupts a protected send."""
+
+    owner: asyncio.Task
+    stopped: bool = False
+    settling: bool = False
+
+
+class FinalTextDeliveries:
+    """A prepared answer survives adapter teardown. Only the owning turn can stop it."""
+
+    def __init__(self):
+        self.pending: dict[asyncio.Task, _FinalTextDelivery] = {}
+        self._stopped: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()
+
+    async def deliver(self, send: Callable, *args: Any) -> None:
+        owner = asyncio.current_task()
+        if owner in self._stopped:
+            raise asyncio.CancelledError
+        task = asyncio.create_task(send(*args))
+        self.pending[task] = _FinalTextDelivery(owner)
+        task.add_done_callback(self._settled)
+        await asyncio.shield(task)
+
+    def _settled(self, task: asyncio.Task) -> None:
+        delivery = self.pending.pop(task)
+        if task.cancelled():
+            if not delivery.stopped:
+                logger.warning("Final delivery task was cancelled before it could report a result")
+        elif (exc := task.exception()) is not None:
+            logger.error("Final delivery task failed (%s)", type(exc).__name__)
+
+    def stop(self, owner: asyncio.Task) -> None:
+        self._stopped.add(owner)
+        for child, delivery in self.pending.items():
+            if delivery.owner is owner:
+                delivery.stopped = True
+                if not delivery.settling:
+                    child.cancel()
+
+    async def drain(self) -> None:
+        # Do not cancel or resubmit an ambiguous send. Its ledger owns recovery.
+        if self.pending:
+            _, pending = await asyncio.wait(tuple(self.pending), timeout=5.0)
+            if pending:
+                logger.warning("Still settling %d final deliveries at adapter shutdown", len(pending))
+
+
+async def _abandon_stopped(obligation_id: Optional[str]) -> None:
+    if obligation_id is not None:
+        try:
+            from gateway.delivery_ledger import abandon_stopped
+            await asyncio.to_thread(abandon_stopped, obligation_id)
+        except Exception:
+            logger.warning("Could not retire a stopped final delivery", exc_info=True)
 
 
 async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_content: str,
@@ -23,12 +83,33 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
     would have no tenant to send to."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
     send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
+    deliveries = getattr(adapter, "_final_text_deliveries", None)
+    delivery = deliveries.pending.get(asyncio.current_task()) if isinstance(deliveries, FinalTextDeliveries) else None
+    if delivery is not None:
+        delivery.settling = True  # a cancelled worker write can otherwise leave an orphaned row
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,
         routing_metadata=send_metadata)
-    result = await send(delivery_adapter, obligation_id, send_metadata)
+    try:
+        if delivery is not None:
+            if delivery.stopped:
+                raise asyncio.CancelledError
+            delivery.settling = False
+        result = await send(delivery_adapter, obligation_id, send_metadata)
+    except asyncio.CancelledError:
+        if delivery is not None and delivery.stopped:
+            delivery.settling = True
+            await _abandon_stopped(obligation_id)
+        raise
+    if delivery is not None:
+        delivery.settling = True
+        if delivery.stopped and not getattr(result, "success", False):
+            await _abandon_stopped(obligation_id)
+            raise asyncio.CancelledError
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
+        if delivery is not None and delivery.stopped and not getattr(result, "success", False):
+            await _abandon_stopped(obligation_id)
     return result, delivery_adapter
 
 

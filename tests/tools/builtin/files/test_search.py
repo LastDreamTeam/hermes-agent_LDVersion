@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.search import (
+    Searcher,
     _extract_unreadable_paths,
     _is_permission_only_error,
     _parse_search_context_line,
@@ -471,6 +472,84 @@ def test_completeness_spaced_filenames_and_permission_degradation(tmp_path):
         assert r_trail.error is None and any(f.endswith("report.txt ") for f in r_trail.files)
     finally:
         locked.chmod(0o755)
+
+
+@pytest.mark.platforms("posix")
+def test_mtime_batches_work_in_sh_with_missing_and_option_like_paths(tmp_path):
+    from types import SimpleNamespace
+
+    def run(script, *, cwd, timeout, stdin_data):
+        return subprocess.run(["sh", "-c", script], input=stdin_data, cwd=cwd, timeout=timeout,
+                              check=True, text=True, capture_output=True)
+
+    paths = ["-n", "a b", "quoted ' entry"] + [f"entry {i}" for i in range(103)]
+    for age, name in enumerate(paths):
+        path = tmp_path / name
+        path.touch()
+        os.utime(path, (age + 1, age + 1))
+    shell = SimpleNamespace(run=run, lookup_cwd=lambda: str(tmp_path))
+    actual = Searcher(shell)._sort_paths_by_mtime(["gone", *paths, "also gone"])
+    assert actual == [*reversed(paths), "gone", "also gone"]
+
+
+def _ops_logging_runs_of(tool: str, bin_dir: Path) -> tuple[ShellFileOperations, Path]:
+    """Real local backend whose commands find a ``tool`` that logs its arguments, one
+    line per process, and then runs the real one."""
+    real = shutil.which(tool)
+    if real is None:
+        pytest.skip(f"{tool} not installed")
+    log = bin_dir / f"{tool}.log"
+    bin_dir.mkdir()
+    log.touch()
+    shim = bin_dir / tool
+    shim.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexec '{real}' \"$@\"\n")
+    shim.chmod(0o755)
+    env = LocalEnvironment("/")
+    execute = env.execute
+    env.execute = lambda command, *args, **kwargs: execute(
+        f"export PATH='{bin_dir}':\"$PATH\"; {command}", *args, **kwargs)
+    return ShellFileOperations(env), log
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
+def test_search_without_a_matching_directory_walks_the_tree_once(tmp_path):
+    """No matching directory is the usual answer (``*.py``), not a sign that this
+    ``find`` lacks ``-printf``."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "a.py").write_text("x")
+    ops, log = _ops_logging_runs_of("find", tmp_path / "bin")
+
+    result = ops.search("*.py", path=str(root), target="files")
+
+    assert result.files == [str(root / "src" / "a.py")]
+    walks = [line for line in log.read_text().splitlines() if str(root) in line]
+    assert len(walks) == 1
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
+def test_mtime_order_does_not_start_a_process_per_directory(tmp_path):
+    """``pattern='*'`` matches every directory in the tree, so one ``stat`` process per
+    match made an ls-style listing of a repository take seconds."""
+    stat_runs = []
+    for count in (3, 60):
+        root = tmp_path / f"repo-{count}"
+        dirs = [root / f"dir {i}" for i in range(count)]
+        for age, directory in enumerate(dirs):
+            directory.mkdir(parents=True)
+            os.utime(directory, (10_000 - age, 10_000 - age))
+        old_file = root / "old file"  # rg lists it ahead of the directories
+        old_file.write_text("x")
+        os.utime(old_file, (1, 1))
+        ops, log = _ops_logging_runs_of("stat", tmp_path / f"bin-{count}")
+
+        result = ops.search("*", path=str(root), target="files", limit=3)
+
+        assert result.files == [str(d) for d in dirs[:3]]
+        stat_runs.append(len(log.read_text().splitlines()))
+    assert stat_runs[0] == stat_runs[1]
 
 
 @pytest.mark.platforms("windows")

@@ -45,6 +45,21 @@
 | [#8](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/8) | `bug` | 修复 WebApp 手动更新将 Fork 自定义维护分支（`main_ld`）切回 `main` 及前端 6 分钟轮询误报超时的问题（自动追加 `--branch` 并将超时放宽至 20 分钟） | [`7c764e95cf`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/7c764e95cf6a3f9fcfcd3df74061cc69cfd64a55) · 已修复 |
 | [#9](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/9) | `enhancement` | 为 Portal「智能体」目录页与对话侧边栏自定义分区补齐 `⋯` 菜单、右键菜单与双击重命名（支持重命名、上下排序与删除撤销） | [`8f3577e12e`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/8f3577e12e356f496a0900cb9b8ed7f2213936b4) · 已实现 |
 | [#10](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/10) | `enhancement` | 为看板（Kanban）负责人菜单、卡片、筛选/批量指派、创建者及编排设置显示智能体自定义头像（`AgentOrb`）与显示名称（`display_name`） | [`155aaf0d69`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/commit/155aaf0d69dd7bbe657843d3e4790084130e2c51) · 已实现 |
+| [#11](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/11) | `bug` | 群聊只查询当前任务和执行代次的完成回执，减少长会话对共用网关的阻塞 | `85ce65ac0bd` |
+| [#12](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/12) | `bug` | 群概览在历史消息返回前显示，切走时停止过期翻页 | `a6d7a0afea4` · `8a4ff5681b2` |
+| [#13](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/13) | `bug` | 会话恢复时允许紧邻的群只读查询，分离数据库读写等待并复查权限 | `1b05f5e01ce` · `7740428a084` · `8a4ff5681b2` |
+| [#14](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/14) | `performance` | 跟踪长工具任务期间的实际网页响应速度，状态统计不再加载消息预览 | `7740428a084` · 继续观察 |
+| [#15](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/15) | `enhancement` | 保留自定义端点的模型显示名 | `5707943deb1` |
+
+### 群聊与会话恢复回归检查
+
+在上游提供等效修复后，按以下三组场景复测，再决定是否移除 LD 补丁。上游相关讨论见 [历史加载](https://github.com/NousResearch/hermes-agent/issues/146643)、[会话恢复](https://github.com/NousResearch/hermes-agent/issues/141422) 和 [控制读取调度](https://github.com/NousResearch/hermes-agent/pull/144701)。
+
+1. 使用临时档案和无推理测试配置，运行 `tests/gateway/test_hosted_observation_bounded.py` 与 `test_session_hosted_rpc.py`。超过私有通道单次响应上限时仍需找到指定任务的回执。重连不能重复提交、重复结算或接收其他代次的回执。
+2. 运行 `tests/tui_gateway/test_ws_control_lane.py`、`tests/gateway/test_session_group_controls.py`、`test_resume_read_then_lock.py` 和 `tests/persistence_sqlite/hosted/test_rooms_owner.py`。在恢复被延迟时检查群读、写入顺序、断线、跨档案拒绝和并发 WAL 写事务。
+3. 在桌面端的 `hermes-bots` 测试中延迟群状态与日志，依次切换个人页、群 A、群 B。确认个人屏幕立即消失，群 A 的迟到响应不会写进群 B，发送仍等待日志与待发记录就绪。
+
+此补丁无需数据迁移。部署时保持同一网关的成员版本一致，等待在途任务结束，使用新提交构建并校验 WebApp，再由服务管理器按空闲重启流程逐个更新网关。回退时同时恢复前一提交及其对应的 WebApp，保留当前档案和消息库。任务超时后先核实工具操作结果，再由操作者决定是否重试。
 
 ### 低冲突维护原则
 

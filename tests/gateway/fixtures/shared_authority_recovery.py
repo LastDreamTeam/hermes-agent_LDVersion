@@ -28,8 +28,10 @@ async def verify_envelope_guards(runner, source):
         assert exc.reason == 'invalid_params'
     else:
         raise AssertionError('client supplied its own trusted source')
+    # A local file must be absolute on Windows too, or ingress drops it as remote media.
+    missing = Path(os.environ['HERMES_HOME']) / 'unretained' / 'image.png'
     unsupported = [
-        MessageEvent(text='MEDIA', source=source, media_urls=['/unretained/image.png']),
+        MessageEvent(text='MEDIA', source=source, media_urls=[str(missing)]),
         MessageEvent(text='INTERNAL', source=source, internal=True),
         MessageEvent(text='RELAY', source=replace(source, delivered_via_upstream_relay=True)),
         MessageEvent(text='ROLE', source=replace(source, role_authorized=True)),

@@ -33,6 +33,17 @@ def status_with_store(monkeypatch):
     return status, opens
 
 
+def test_status_count_never_needs_message_previews(status_with_store, monkeypatch):
+    from persistence.sqlite.conversation._store import sessions
+
+    def unexpected_preview(*args, **kwargs):
+        pytest.fail("a status count attempted to build message previews")
+
+    status, _ = status_with_store
+    monkeypatch.setattr(sessions, "_sql_preview_raw", unexpected_preview)
+    assert status._count_status_active_sessions() == 1
+
+
 def test_repeated_polls_count_once_within_the_ttl(status_with_store):
     status, opens = status_with_store
 

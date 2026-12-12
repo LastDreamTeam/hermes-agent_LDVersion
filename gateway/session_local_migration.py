@@ -5,6 +5,7 @@ native control ticket, or the owner signed in to the Webapp: gateway.owner_ident
 The historical ID becomes the stable logical owner without copying its messages.
 Compression and reset may later advance the physical target, never FIFO identity.
 """
+import asyncio
 from dataclasses import asdict, replace
 from datetime import datetime
 import json
@@ -45,9 +46,8 @@ def legacy_row(row):
             'origin_json': None if row.origin is None else json.dumps(row.origin), 'profile_name': row.profile_name}
 
 
-def resolve_local_target(authority, actor, sid):
-    """Resolve physical history IDs without silently adopting canonical corruption."""
-    store = authority_persistence(authority)
+def _local_target(store, sid):
+    """Read-only mapping from a physical row to its verified local binding."""
     row = store.sessions.get(sid)
     if row is None:
         raise AuthorityRefusal('not_found')
@@ -56,12 +56,51 @@ def resolve_local_target(authority, actor, sid):
     # A copied chat_id is not evidence that this row belongs to the owner's lineage.
     if bound and row.chat_id and marks.lineage_owner != row.chat_id:
         raise AuthorityRefusal('storage_unavailable')
+    return row, bound
+
+
+def resolve_local_target(authority, actor, sid):
+    """Resolve physical history IDs without silently adopting canonical corruption."""
+    row, bound = _local_target(authority_persistence(authority), sid)
     if bound or str(row.chat_id or '').startswith('local-'):
         ref = SessionRef(authority.profile_id, row.chat_id)
         authority.authorize(actor, ref, 'session:read')
         from gateway.session_local_recovery import restore_local_session
         return restore_local_session(authority, ref.session_id) if bound else ref
     return adopt_legacy_session(authority, actor, row)
+
+
+async def resume_local_target(authority, actor, sid, chat_id):
+    """Resolve an existing LOCAL conversation without blocking other profiles on its lineage reads."""
+    from gateway.session_authorities import require_serving
+    from gateway.session_local_recovery import resume_transcript_target
+    from gateway.session_policy_refresh import refresh_settled
+    store = authority_persistence(authority)
+    candidate = authority.sessions.get(chat_id)
+    mounted = candidate is not None and getattr(candidate.source, 'platform', None) == Platform.LOCAL
+
+    def lookup():
+        tip = store.lineage.tip(sid)
+        if not mounted:  # legacy adoption validates the row again at the write boundary
+            return tip, None
+        row, bound = _local_target(store, tip)
+        return tip, row.chat_id if bound else None
+
+    tip, owner = await asyncio.to_thread(lookup)
+    # A reset/compression child can name a different logical owner. Its refresh must publish
+    # before we compare the live and durable policies, including a refresh begun during the read.
+    await refresh_settled(authority, owner or sid)
+    require_serving(authority)
+    live = authority.sessions.get(owner)
+    if live is None or live is not candidate or getattr(live.source, 'platform', None) != Platform.LOCAL:
+        # A cold restore or legacy adoption can publish a route or write. Re-read at that
+        # boundary on the owner, never adopt a worker's potentially stale row.
+        return resolve_local_target(authority, actor, tip)
+    ref = SessionRef(authority.profile_id, owner)
+    authority.authorize(actor, ref, 'session:read')
+    await resume_transcript_target(authority, ref)
+    authority.authorize(actor, ref, 'session:read')
+    return ref
 
 
 def _adoptable_cwd(row, value):

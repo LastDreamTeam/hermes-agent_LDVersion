@@ -196,11 +196,15 @@ def _in_flight(authority):
 async def refresh_settled(authority, session_id):
     """Wait out a refresh of *session_id* in flight. Its commit lands before its terminal cleanup (a sandbox
     teardown can take 10-15 s) and its publication; an attach meanwhile would find the stored policy ahead
-    of the live one, which restore_local_session refuses."""
+    of the live one, which restore_local_session refuses. Return whether we yielded so a resume
+    discards any receipt it read before waiting."""
     refreshes = _in_flight(authority)
+    waited = False
     while (running := refreshes.get(session_id)) is not None and not running.done():
+        waited = True
         logger.debug('Session %s waits for its policy refresh to publish', session_id)
         await asyncio.wait({running})  # its outcome is its caller's; a cancelled waiter leaves it running
+    return waited
 
 
 async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):

@@ -38,6 +38,71 @@ def _reads(monkeypatch, authority, during=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('omit', [False, True])
+async def test_resume_route_and_receipt_reads_leave_the_owner_loop_free(tmp_path, monkeypatch, omit):
+    """Even before _read_attach, a lookup/receipt check waiting for SQLite must let another request run."""
+    from gateway.session_contract import SessionRef
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    loop, owner = asyncio.get_running_loop(), threading.get_ident()
+    sessions = type(authority.persistence.sessions)
+    read, checked = sessions.get, []
+
+    def stalled(self, sid, *args, **kwargs):
+        if sid in (physical, ref.session_id):
+            assert threading.get_ident() != owner, 'a resume read SQLite on the owner loop'
+            assert not held_sections()
+            if not checked:
+                served = threading.Event()
+                loop.call_soon_threadsafe(served.set)
+                assert served.wait(5), 'another request could not run until the lookup completed'
+                checked.append(sid)
+        return read(self, sid, *args, **kwargs)
+
+    monkeypatch.setattr(sessions, 'get', stalled)
+    reply = await _resume(authority, actor, SessionRef(ref.profile_id, physical), omit_messages=omit)
+    assert checked and reply['stored_session_id'] == ref.session_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interruption', ['cancel', 'retire', 'evict'])
+async def test_interrupted_receipt_read_never_republishes_or_joins_the_session(tmp_path, monkeypatch, interruption):
+    from gateway import session_local_recovery as recovery
+    from persistence.core.errors import AuthorityRefusal
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    loop, read = asyncio.get_running_loop(), recovery.prepare_local_session
+    ready, release = asyncio.Event(), threading.Event()
+
+    def stalled(*args, **kwargs):
+        prepared = read(*args, **kwargs)
+        loop.call_soon_threadsafe(ready.set)
+        assert release.wait(10)
+        return prepared
+
+    monkeypatch.setattr(recovery, 'prepare_local_session', stalled)
+    resume = asyncio.create_task(_resume(authority, actor, ref, omit_messages=True))
+    try:
+        await asyncio.wait_for(ready.wait(), 10)
+        if interruption == 'cancel':
+            resume.cancel()
+        elif interruption == 'retire':
+            authority.retired = True
+        else:
+            del authority.sessions[ref.session_id]
+    finally:
+        release.set()
+    if interruption == 'cancel':
+        with pytest.raises(asyncio.CancelledError):
+            await resume
+    else:
+        with pytest.raises(AuthorityRefusal) as refused:
+            await resume
+        assert refused.value.reason == ('runtime_retired' if interruption == 'retire' else 'not_found')
+    assert not live.subscribers
+    assert (ref.session_id in authority.sessions) == (interruption != 'evict')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
 async def test_resume_joins_on_its_first_read_while_the_reply_streams_tokens(tmp_path, monkeypatch, omit):
     authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
     seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})

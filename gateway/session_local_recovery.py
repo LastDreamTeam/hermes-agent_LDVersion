@@ -242,15 +242,27 @@ def restore_local_session(authority, sid):
     return publish_local_session(authority, sid, prepared)
 
 
-def publish_local_session(authority, sid, prepared, *, route_proof=None):
-    """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
-    from gateway.session_authority import LiveSession
+def _checked_adapter(authority):
     from gateway.session_local import LocalSessionAdapter
-    receipt, source, route, entry, policy = prepared
-    chat_id, target, store = source.chat_id, entry.session_id, authority.runner.session_store
     adapter = local_adapter(authority)
     if not isinstance(adapter, LocalSessionAdapter) or adapter.authority is not authority:
         raise AuthorityRefusal('runtime_draining')
+    return adapter
+
+
+def _check_live_binding(adapter, live, source, policy):
+    if (not adapter.authorize_source(live.source)
+            or live.source.to_dict() != source.to_dict()
+            or adapter.policies.get(source.chat_id) != policy):
+        raise AuthorityRefusal('storage_unavailable')
+
+
+def publish_local_session(authority, sid, prepared, *, route_proof=None):
+    """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
+    from gateway.session_authority import LiveSession
+    receipt, source, route, entry, policy = prepared
+    chat_id, target, store = source.chat_id, entry.session_id, authority.runner.session_store
+    adapter = _checked_adapter(authority)
     live = authority.sessions.get(sid)
     from gateway.session_history_mount import is_history_mount
     if live is None or is_history_mount(live):
@@ -280,13 +292,10 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             # adopted conversation in place, so its viewers keep their subscriptions (as restore_api_session).
             live.source, live.route = source, route
         adapter.register_source(source)
-    elif (not adapter.authorize_source(live.source)
-          or live.source.to_dict() != source.to_dict()
-          or adapter.policies.get(chat_id) != policy):
-        raise AuthorityRefusal('storage_unavailable')
-    elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
-        pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
+        _check_live_binding(adapter, live, source, policy)
+        if _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
+            return SessionRef(authority.profile_id, sid)  # no write, so no wait on the store lock
         with store._lock if route_proof is None else contextlib.nullcontext():
             current = store._entry_locked(route) if route_proof is None else store._entries.get(route)
             if current is None:
@@ -326,6 +335,56 @@ def transcript_target(authority, ref):
     if live.source is not None and live.source.platform == Platform.LOCAL:
         restore_local_session(authority, ref.session_id)
     return stored_transcript_target(authority, ref, live)
+
+
+async def resume_transcript_target(authority, ref):
+    """Validate the mounted route for a resume. Only pure receipt reads leave the owner loop.
+
+    Never publish a prepared copy across an await: a reset or delete can have won by then.
+    A route needing actual repair still goes through the original restore with fresh facts.
+    """
+    from gateway.session_authorities import require_serving
+    from gateway.session_events import READ_THEN_LOCK_READS
+    from gateway.session_policy_refresh import refresh_settled
+    sid = ref.session_id
+    live = authority.sessions.get(sid)
+    if live is None:
+        raise AuthorityRefusal('not_found')
+    if live.source is None or live.source.platform != Platform.LOCAL:
+        target = await asyncio.to_thread(authority.physical_target, ref)
+        require_serving(authority)
+        if authority.sessions.get(sid) is not live:
+            raise AuthorityRefusal('not_found')
+        return target
+
+    def read():
+        return prepare_local_session(authority, sid, catch_up=False)
+
+    await refresh_settled(authority, sid)
+    for _ in range(READ_THEN_LOCK_READS):
+        require_serving(authority)
+        if authority.sessions.get(sid) is not live:
+            raise AuthorityRefusal('not_found')
+        fence = live.event_stream.durable_watermark()
+        try:
+            prepared = await asyncio.to_thread(authority.unless_deleted, ref, read)
+        except _CatchUpPending:
+            # The synchronous restore schedules the catch-up as a tracked, epoch-fenced write.
+            prepared = None
+        require_serving(authority)
+        if await refresh_settled(authority, sid):
+            continue
+        if authority.sessions.get(sid) is not live:
+            raise AuthorityRefusal('not_found')
+        if live.event_stream.durable_watermark() != fence:
+            continue
+        if prepared is not None:
+            receipt, source, route, entry, policy = prepared
+            _check_live_binding(_checked_adapter(authority), live, source, policy)
+            if _route_already_restored(authority.runner.session_store, route, entry.session_id, receipt['lineage']):
+                return entry.session_id
+        return authority.unless_deleted(ref, lambda: transcript_target(authority, ref))
+    raise AuthorityRefusal('storage_unavailable')
 
 
 def stored_transcript_target(authority, ref, live):
@@ -386,7 +445,7 @@ def _fit_archive(live_rows, display):
 
 async def prepare_history(authority, ref):
     """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
-    target = transcript_target(authority, ref)
+    target = await resume_transcript_target(authority, ref)
     return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
 
 

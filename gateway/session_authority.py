@@ -418,12 +418,12 @@ class SessionAuthority:
         *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
         self.authorize(actor, ref, 'session:read')
         from gateway.session_events import Overtaken
-        from gateway.session_local_recovery import prepare_history, transcript_target
+        from gateway.session_local_recovery import prepare_history, resume_transcript_target
         from gateway.session_onboarding import keep_from_discard
-        # The lineage read stays off the loop; resolving the target restores a local route (on the loop).
+        # Check a mounted receipt off-loop even when the client pages its history separately.
         prepared = await prepare_history(self, ref) if history else None
         if not history:
-            self.unless_deleted(ref, lambda: transcript_target(self, ref))
+            await resume_transcript_target(self, ref)
         # Storage is read in a worker with no lock; the loop then joins under the stream lock, which no
         # holder keeps across storage I/O (``persistence.core.io_guard``), if no durable frame landed
         # during the read (``SessionEvents.read_then_lock``: what the snapshot shows and the frames the

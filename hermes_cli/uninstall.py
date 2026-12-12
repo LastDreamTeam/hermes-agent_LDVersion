@@ -1209,6 +1209,9 @@ def _perform_uninstall(
     #    resolvable), while the launchers themselves always go. Symlinks go only when they still
     #    point into this home's node dir (never clobber nvm / user-managed Node).
     windows = _is_windows()
+    # Resolve the source before deleting the checkout and its distribution marker.
+    from hermes_cli.source_releases import reinstall_command
+    reinstall = reinstall_command(project_root, windows=windows) if not full_uninstall else ""
     sweep_managed_bin = windows and full_uninstall and _is_default_hermes_home(hermes_home)
     for on_this_platform, label, remove, success_fmt, none_msg in (
         (True, "Removing PATH entries from shell configs...",
@@ -1318,7 +1321,7 @@ def _perform_uninstall(
             print(f"  {path}/")
         print()
         print("To reinstall later with your existing settings:")
-        print(color(_REINSTALL_HINT[windows], Colors.DIM))
+        print(color("  " + reinstall, Colors.DIM))
         print()
 
     for line, col in _RELOAD_HINT[windows]:
@@ -1328,9 +1331,6 @@ def _perform_uninstall(
     print()
 
 
-_REINSTALL_HINT = {
-    True: "  iex (irm https://hermes-agent.nousresearch.com/install.ps1)",
-    False: "  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"}
 # windows -> [(line, color or None)]
 _RELOAD_HINT = {
     True: [("Open a new terminal (PowerShell / Windows Terminal) to pick up", Colors.YELLOW),

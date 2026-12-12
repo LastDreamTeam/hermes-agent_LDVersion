@@ -18,7 +18,9 @@ import urllib.error
 import urllib.request
 
 from hermes_constants import get_hermes_home
-from hermes_cli.source_releases import OFFICIAL_REPOSITORY, _GITHUB_ORIGIN, resolve_source_target
+from hermes_cli.source_releases import (
+    LD_BRANCH, LD_REPOSITORY, OFFICIAL_REPOSITORY, _GITHUB_ORIGIN, ld_installation, resolve_source_target,
+)
 
 logger = logging.getLogger(__name__)
 UPDATE_AVAILABLE_NO_COUNT = -1
@@ -289,12 +291,14 @@ def _installed_git(git: str) -> str:
 
 
 def _read_checkout(root: Path, git: str, embedded: Optional[str]) -> _Checkout:
-    # An embedded revision has no checkout to ask: it always tracks the official repository.
+    # An embedded revision has no Git transport. Recover its identity from the distribution marker.
     head = embedded or _git_stdout(["rev-parse", "HEAD"], cwd=root, git=git)
     current_branch = None if embedded else _git_stdout(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, git=git)
     origin = "" if embedded else (_git_stdout(["remote", "get-url", "origin"], cwd=root, git=git) or "")
     match = _GITHUB_ORIGIN.fullmatch(origin)
     repository = OFFICIAL_REPOSITORY if embedded else (match[1] if match else None)
+    if (embedded or not match) and ld_installation(root):
+        repository = LD_REPOSITORY
     dirty = False if embedded else bool(_git_stdout(["status", "--porcelain"], cwd=root, git=git))
     return _Checkout(root, git, embedded, head, current_branch, origin, repository, dirty)
 
@@ -544,7 +548,7 @@ def _branch_remote(co: _Checkout, selected_branch: str) -> str:
                     and co.origin.lower().startswith(("git@", "ssh://")))
     # The public official repo does not require the user's SSH credentials.
     # Forks must keep their own origin, including its authentication.
-    return (f"https://github.com/{OFFICIAL_REPOSITORY}.git"
+    return (f"https://github.com/{co.repository or OFFICIAL_REPOSITORY}.git"
             if co.embedded or (official_ssh and selected_branch != "main") else "origin")
 
 
@@ -598,6 +602,9 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
     result["branch"] = selected_branch
     remote = _branch_remote(co, selected_branch)
     target, missing, failure = _branch_tip(co.repository, selected_branch, co.root, co.git, remote)
+    if missing and selected_branch == LD_BRANCH and (co.repository or "").lower() == LD_REPOSITORY.lower():
+        result.update(error="fetch-failed", message=f"Could not resolve {LD_REPOSITORY}/{LD_BRANCH}.")
+        return
     reason = _unhealable_reason(co, selected_branch) if missing and selected_branch != "main" else None
     if reason:
         detail = ("has never been pushed" if reason == "never-pushed"
@@ -663,7 +670,10 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         channel_config = read_channel_config(raw_home)
     channel = resolve_update_channel(channel_config, root) if channel is None else validate_name(channel)
     forward_only = rides_default_channel(channel_record(channel_config, root), channel, root)
-    co = _read_checkout(root, _installed_git(git), embedded)
+    try:
+        co = _read_checkout(root, _installed_git(git), embedded)
+    except (OSError, ValueError) as exc:
+        return {**result, "error": "release-unavailable", "message": str(exc)}
     desktop_config = _read_json(branch_config_path) if branch_config_path else None
     configured_branch = _configured_branch(desktop_config)
     selected_branch = branch or configured_branch or _checked_out_branch(co.current_branch, "main")
@@ -674,6 +684,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         result["branch"] = selected_branch
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
                 "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
+                "repository": co.repository,
                 "forwardOnly": forward_only}
     cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
     now = time.time()

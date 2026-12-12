@@ -614,7 +614,10 @@ def _download_and_swap_zip(branch: str, zip_url: str, target_sha: str | None = N
         print(f"✗ ZIP update failed: {e}")
         # Two-phase replace commits all or rolls all back, so no mixed tree here — don't push a needless reinstall.
         print("  Your existing install was left in place.")
-        print("  Re-run `hermes update` to retry; if the agent won't start, reinstall from https://hermes-agent.nousresearch.com")
+        from hermes_cli.source_releases import LD_REPOSITORY, repair_repository
+        site = (f"https://github.com/{LD_REPOSITORY}" if repair_repository(_m().PROJECT_ROOT) == LD_REPOSITORY
+                else "https://hermes-agent.nousresearch.com")
+        print(f"  Re-run `hermes update` to retry; if the agent won't start, reinstall from {site}")
         _record_stop(_zip_stop_class(e, downloaded=downloaded))
         _m().sys.exit(1)
     finally:
@@ -632,10 +635,10 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
     from hermes_cli.update_cmd import _m, _complete_source_update
     # The static archive would silently ignore --branch — the exact silent-divergence bug it exists to
     # prevent. Refuse rather than lie.
-    from hermes_cli.source_releases import LD_BRANCH, LD_REPOSITORY, ld_source_archive
+    from hermes_cli.source_releases import LD_BRANCH, LD_REPOSITORY, ld_installation
 
     branch = _m()._resolve_update_branch(args)
-    if not target_repository and ld_source_archive(getattr(_m(), "PROJECT_ROOT", None)):
+    if not target_repository and ld_installation(getattr(_m(), "PROJECT_ROOT", None)):
         target_repository = LD_REPOSITORY
     ld = (target_repository or "").lower() == LD_REPOSITORY.lower()
     if ld and branch == "main" and not getattr(args, "branch", None):

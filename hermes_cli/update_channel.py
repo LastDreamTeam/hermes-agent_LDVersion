@@ -406,14 +406,21 @@ def _tracks_official_origin(root: Path) -> bool:
     Read from the git config file (no git process: the banner and boot paths call this).
     Forks, mirrors and local-path origins publish no official releases.
     """
-    from hermes_cli.source_releases import _GITHUB_ORIGIN, OFFICIAL_REPOSITORY
+    from hermes_cli.source_releases import OFFICIAL_REPOSITORY
+
+    return (configured_github_origin(root) or "").lower() == OFFICIAL_REPOSITORY.lower()
+
+
+def configured_github_origin(root: Path) -> str | None:
+    """Read a checkout's GitHub identity without Git, including when its HEAD is damaged."""
+    from hermes_cli.source_releases import _GITHUB_ORIGIN
     from hermes_cli.update_lock import _git_common_dir
 
     common = _git_common_dir(root)
     try:
         lines = (common / "config").read_text(encoding="utf-8-sig").splitlines() if common else []
-    except OSError:
-        return False
+    except (OSError, UnicodeError):
+        return None
     in_origin = False
     for line in lines:
         text = line.strip()
@@ -421,8 +428,8 @@ def _tracks_official_origin(root: Path) -> bool:
             in_origin = text == '[remote "origin"]'
         elif in_origin and text.partition("=")[0].strip() == "url":
             match = _GITHUB_ORIGIN.fullmatch(text.partition("=")[2].strip())
-            return bool(match) and match[1].lower() == OFFICIAL_REPOSITORY.lower()
-    return False
+            return match[1] if match else None
+    return None
 
 
 def rides_default_channel(record: dict, channel: str, project_root: Optional[Path] = None) -> bool:

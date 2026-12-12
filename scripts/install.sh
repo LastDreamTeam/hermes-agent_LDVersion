@@ -23,9 +23,10 @@ export UV_NO_CONFIG=1
 REPO_URL="${HERMES_REPO_URL:-https://github.com/LastDreamTeam/hermes-agent_LDVersion.git}"
 BRANCH="main"
 # An explicit --branch still wins. Preserve the default for third-party repositories.
-case "$REPO_URL" in
-    */LastDreamTeam/hermes-agent_LDVersion|*/LastDreamTeam/hermes-agent_LDVersion.git|git@github.com:LastDreamTeam/hermes-agent_LDVersion.git) BRANCH="main_ld" ;;
-esac
+is_ld_origin() {
+    printf '%s\n' "$1" | grep -Eiq '[:/]LastDreamTeam/hermes-agent_LDVersion(\.git)?/?$'
+}
+if is_ld_origin "$REPO_URL"; then BRANCH="main_ld"; fi
 INSTALL_COMMIT=""
 # The update channel to install: stable (the latest published release, the default for the
 # official repository's main line) or main (every commit). An explicit choice is persisted.
@@ -797,6 +798,8 @@ stage_repository() {
         # just the first clone.
         if [ -n "${HERMES_REPO_URL:-}" ]; then
             git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL" || fail "cannot point origin at $REPO_URL" git_fetch_failed
+        elif ! is_ld_origin "$(git -C "$INSTALL_DIR" config --get remote.origin.url 2>/dev/null)"; then
+            fail "Existing checkout is not Hermes LD. Choose a separate --dir or explicitly set HERMES_REPO_URL." git_origin_mismatch
         fi
         # No recorded choice: an official checkout tracks stable, as `hermes update` does.
         if [ -z "$channel" ]; then

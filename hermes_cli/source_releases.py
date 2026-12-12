@@ -39,6 +39,41 @@ def ld_source_archive(cwd) -> bool:
     return True
 
 
+def ld_installation(cwd) -> bool:
+    """A readable GitHub origin outranks a marker inherited by another fork."""
+    from pathlib import Path
+    from hermes_cli.update_channel import configured_github_origin
+
+    origin = configured_github_origin(Path(cwd)) if cwd is not None else None
+    return origin.lower() == LD_REPOSITORY.lower() if origin else ld_source_archive(cwd)
+
+
+def repair_repository(root) -> str:
+    """Diagnostics must also work when the checkout itself is unreadable."""
+    try:
+        return LD_REPOSITORY if ld_installation(root) else OFFICIAL_REPOSITORY
+    except (OSError, ValueError):
+        return ""
+
+
+def reinstall_command(root, *, windows: bool, in_place: bool = False) -> str:
+    """Build the recovery command before a damaged or uninstalled tree disappears."""
+    import shlex
+
+    repository = repair_repository(root)
+    if not repository:
+        return "Verify the source repository before reinstalling Hermes."
+    base = (f"https://raw.githubusercontent.com/{LD_REPOSITORY}/{LD_BRANCH}/scripts"
+            if repository == LD_REPOSITORY else "https://hermes-agent.nousresearch.com")
+    if windows:
+        if in_place:
+            quoted = "'" + str(root).replace("'", "''") + "'"
+            return f"& ([scriptblock]::Create((irm {base}/install.ps1))) -InstallDir {quoted}"
+        return f"iex (irm {base}/install.ps1)"
+    args = f" -s -- --dir {shlex.quote(str(root))}" if in_place else ""
+    return f"curl -fsSL {base}/install.sh | bash{args}"
+
+
 def source_repository(git_cmd=None, cwd=None) -> str:
     """GitHub forks own their releases; other origins must mirror official tags."""
     if git_cmd is not None:
@@ -53,7 +88,7 @@ def source_repository(git_cmd=None, cwd=None) -> str:
         match = _GITHUB_ORIGIN.fullmatch(result.stdout.strip())
         if result.returncode == 0 and match:
             return match[1]
-    return LD_REPOSITORY if ld_source_archive(cwd) else OFFICIAL_REPOSITORY
+    return LD_REPOSITORY if ld_installation(cwd) else OFFICIAL_REPOSITORY
 
 
 @dataclass(frozen=True)

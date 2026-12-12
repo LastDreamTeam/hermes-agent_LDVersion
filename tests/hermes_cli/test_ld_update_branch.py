@@ -78,3 +78,58 @@ def test_ld_archive_has_a_single_source_even_when_git_is_unavailable(tmp_path, m
     marker.write_text('{"repository": "arbitrary/repo", "branch": "main"}')
     with pytest.raises(ValueError, match="identity"):
         resolve_source_target("main", None, tmp_path)
+
+
+def test_embedded_ld_revision_checks_only_its_own_branch(tmp_path, monkeypatch):
+    import json
+    from hermes_cli.source_releases import LD_BRANCH, LD_REPOSITORY
+
+    marker = tmp_path / "maintenance" / "ld-channel.json"
+    marker.parent.mkdir()
+    marker.write_text(json.dumps({"repository": LD_REPOSITORY, "branch": LD_BRANCH}))
+    home = tmp_path / "home"
+    home.mkdir()
+    head = "d" * 40
+    monkeypatch.setenv("HERMES_REVISION", head)
+    monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: tmp_path)
+    monkeypatch.setattr("hermes_cli.config.detect_install_method", lambda root: "nix")
+    probes = []
+
+    def probe(repo, branch, root, git, remote):
+        probes.append((repo, branch, remote))
+        return (head, False, None) if len(probes) == 1 else (None, True, None)
+
+    monkeypatch.setattr(source_check, "_branch_tip", probe)
+    status = source_check.check_for_updates(home=home, force=True)
+    assert status["branch"] == LD_BRANCH and status["behind"] == 0
+    missing = source_check.check_for_updates(home=home, channel="stable", force=True)
+    assert missing["error"] == "fetch-failed" and missing["branch"] == LD_BRANCH
+    assert probes == [(LD_REPOSITORY, LD_BRANCH, f"https://github.com/{LD_REPOSITORY}.git")] * 2
+
+
+@pytest.mark.parametrize("origin, marker, ld", [
+    ("git@github.com:LastDreamTeam/hermes-agent_LDVersion.git", False, True),
+    (None, True, True),
+    ("https://github.com/NousResearch/hermes-agent.git", True, False),
+    (None, False, False),
+])
+def test_recovery_commands_keep_install_identity(tmp_path, monkeypatch, origin, marker, ld):
+    import json
+    from hermes_cli import update_cmd_git, update_cmd_maint
+    from hermes_cli.source_releases import LD_BRANCH, LD_REPOSITORY, OFFICIAL_REPOSITORY, reinstall_command
+
+    if origin:
+        _checkout(tmp_path, origin, LD_BRANCH)
+    if marker:
+        path = tmp_path / "maintenance" / "ld-channel.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps({"repository": LD_REPOSITORY, "branch": LD_BRANCH}))
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    repo = LD_REPOSITORY if ld else OFFICIAL_REPOSITORY
+    base = f"raw.githubusercontent.com/{LD_REPOSITORY}/{LD_BRANCH}/scripts" if ld else "hermes-agent.nousresearch.com"
+    assert f"{base}/install.ps1" in reinstall_command(tmp_path, windows=True)
+    assert f"{base}/install.sh" in reinstall_command(tmp_path, windows=False)
+    assert base in update_cmd_git._damaged_checkout_message(tmp_path)
+    assert base in update_cmd_maint._sqlite_partial_completion_lines("old")[1]
+    assert f"https://github.com/{repo}.git" in update_cmd_git._classify_fetch_failure(
+        "Permission denied (publickey)", root=tmp_path)

@@ -7,7 +7,6 @@ test patches on ``update_cmd`` stay effective).
 
 import logging
 import os
-import shlex
 from contextlib import nullcontext, suppress
 import subprocess
 import sys
@@ -501,12 +500,8 @@ def _has_http_code(stderr: str, *codes: str) -> bool:
 def _damaged_checkout_message(root: Path) -> str:
     """The repair for a checkout git rejects: the installer pointed at THIS checkout (a bare one-liner
     would rebuild the default directory and leave a ``--dir`` install broken)."""
-    if sys.platform == "win32":
-        quoted = "'" + str(root).replace("'", "''") + "'"
-        repair = ("& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1)))"
-                  f" -InstallDir {quoted}")
-    else:
-        repair = f"curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --dir {shlex.quote(str(root))}"
+    from hermes_cli.source_releases import reinstall_command
+    repair = reinstall_command(root, windows=sys.platform == "win32", in_place=True)
     return (f"✗ This Hermes checkout's git data is damaged (git no longer recognizes {root / '.git'}),"
             " so it cannot be updated in place.\n"
             "  Run the installer again to repair it; it moves the damaged checkout aside and keeps"
@@ -563,14 +558,19 @@ _FETCH_FAILURE_RULES = (
     # to the generic message below and left an SSH-remote user with no idea their
     # key (or lack of one) was the cause (#82169).
     (lambda s: "Permission denied (publickey)" in s or "Host key verification failed" in s,
-     "✗ SSH authentication failed — check your SSH key is added to GitHub, or switch"
-     " `origin` to HTTPS: `git remote set-url origin https://github.com/NousResearch/hermes-agent.git`."),
+     "✗ SSH authentication failed — check your SSH key is added to GitHub"),
 )
 
 
-def _classify_fetch_failure(stderr: str) -> str:
+def _classify_fetch_failure(stderr: str, *, root: Optional[Path] = None) -> str:
     """Map git-fetch stderr to a one-line diagnosis (caller also prints the raw first line)."""
-    return next((message for matches, message in _FETCH_FAILURE_RULES if matches(stderr)), "✗ Failed to fetch updates from origin.")
+    message = next((msg for matches, msg in _FETCH_FAILURE_RULES if matches(stderr)), "✗ Failed to fetch updates from origin.")
+    if message.startswith("✗ SSH"):
+        from hermes_cli.source_releases import repair_repository
+        repo = repair_repository(root)
+        if repo:
+            return f"{message}, or switch `origin` to HTTPS: `git remote set-url origin https://github.com/{repo}.git`."
+    return message
 
 
 def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = None) -> None:
@@ -579,7 +579,7 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
     installer repair instead."""
     stderr = (stderr or "").strip()
     damaged = root is not None and _checkout_rejected_by_git(stderr, git_cmd, Path(root))
-    print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
+    print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr, root=root))
     if stderr:
         lines = stderr.splitlines()
         for line in lines[:15]:

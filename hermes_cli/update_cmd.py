@@ -1585,8 +1585,9 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     git_dir = _m().PROJECT_ROOT / ".git"
     use_zip_update = not git_dir.exists()
     if use_zip_update and sys.platform != "win32":
+        from hermes_cli.source_releases import reinstall_command
         print("✗ Not a git repository. Please reinstall:")
-        print("  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash")
+        print("  " + reinstall_command(_m().PROJECT_ROOT, windows=False))
         _record_stop("not_git_checkout")
         sys.exit(1)
 

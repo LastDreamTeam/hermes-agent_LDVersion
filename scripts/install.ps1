@@ -87,7 +87,10 @@ $script:BoundParams = $PSBoundParameters
 # each run without the previous run's answer (see Set-LauncherUserPath).
 $script:BinDirOnCallerPath = $null
 $RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/LastDreamTeam/hermes-agent_LDVersion.git" }
-if (-not $script:BoundParams.ContainsKey('Branch') -and $RepoUrl -match '[:/]LastDreamTeam/hermes-agent_LDVersion(\.git)?/?$') {
+function Test-LDOrigin([string]$Url) {
+    return $Url -match '[:/]LastDreamTeam/hermes-agent_LDVersion(\.git)?/?$'
+}
+if (-not $script:BoundParams.ContainsKey('Branch') -and (Test-LDOrigin $RepoUrl)) {
     $Branch = "main_ld"
 }
 
@@ -1118,6 +1121,12 @@ function Stage-Repository {
         # Only an explicit -Commit pin outranks the choice.
         # An explicit -Channel is a new choice and replaces the recorded one.
         if (-not $Commit -and -not $Channel) { $chosen = Get-ChosenChannel }
+        if (-not $env:HERMES_REPO_URL) {
+            $existing = "$(Invoke-Native { git -C $InstallDir config --get remote.origin.url 2>$null })".Trim()
+            if (-not (Test-LDOrigin $existing)) {
+                Fail "Existing checkout is not Hermes LD. Choose a separate -InstallDir or explicitly set HERMES_REPO_URL." git_origin_mismatch
+            }
+        }
         # A checkout cloned before longpaths was set: a deep path past MAX_PATH fails checkout.
         Invoke-Native { git -C $InstallDir config core.longpaths true } | Out-Null
         # An explicit HERMES_REPO_URL names the source for reruns too, not

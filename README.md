@@ -5,7 +5,7 @@
 # Hermes Agent — LDVersion ☤
 
 <p align="center">
-  <a href="https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues"><img src="https://img.shields.io/badge/LDVersion-v1.0.2%20基线-2ea44f?style=for-the-badge" alt="LDVersion Baseline v1.0.2"></a>
+  <a href="https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues"><img src="https://img.shields.io/badge/LDVersion-main__ld-2ea44f?style=for-the-badge" alt="LDVersion main_ld"></a>
   <a href="https://github.com/NousResearch/hermes-agent"><img src="https://img.shields.io/badge/Upstream-NousResearch%2Fhermes--agent-blueviolet?style=for-the-badge" alt="Upstream"></a>
   <a href="https://hermes-agent.nousresearch.com/docs/"><img src="https://img.shields.io/badge/Docs-官方文档-FFD700?style=for-the-badge" alt="Documentation"></a>
   <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
@@ -20,14 +20,16 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| **当前现役基线** | 上游 [`v1.0.2`](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/tag/v1.0.2)（`750c82d8c6`，包含 `v1.0.1` 与桌面端热修） |
-| **`main_ld`（默认分支）** | 当前生产部署与维护分支：基于 `v1.0.2` 叠加全部 LDVersion 补丁与文档 |
-| **`main`** | 纯净上游镜像分支，直接对齐 `NousResearch/hermes-agent` 对应发布基线，便于干净 rebase / 合并上游更新 |
+| **本次同步基线** | 上游 [`5562a1fda11`](https://github.com/NousResearch/hermes-agent/commit/5562a1fda114d316c6583f0de0c1fb17a3dcf2f8)，含 `v1.0.2` 之后的开发中变更 |
+| **`main_ld`（默认分支）** | 保留 LDVersion 补丁。使用本仓库的 `main_ld` 源码安装时，CLI 和 WebApp 的主线更新检查默认跟随 `main_ld`。显式指定的分支优先。 |
+| **`main`** | 纯净上游镜像，按同步时的 `NousResearch/hermes-agent` 主线快进 |
 | **`legacy/main_ld_20261119`** | 升级 `v1.0.0` 前保留的旧版 `v0.23.x` `main_ld` 历史快照分支 |
 
 ---
 
 ## LDVersion 补丁与配套 Issue 归档（v1.0.x）
+
+本次同步沿用群聊自定义头像，按连接和成员身份区分同名智能体。桌面端及网关还保留自定义端点的模型显示名，实际调用仍使用原模型 ID。
 
 每一项在官方修复前落地的自研修复、反向移植补丁或迁移运维记录，均在仓库 Issues 中留有截图、根因与提交追踪：
 

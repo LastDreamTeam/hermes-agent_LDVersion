@@ -2,28 +2,64 @@ import { useValue } from '@hermes/plugin-sdk'
 
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
-import { $botMeta } from './data'
+import type { CanonicalRoomMember } from './canonical-groups'
+import { $botMeta, $lastRoster } from './data'
+import { botRosterMeta, resolveBotConnectionRoute } from './routing'
 
-/** A bot's face from its Bot Mode appearance (custom image/pet, else its shape + color). */
-export function RoomBotAvatar({
-  connectionId,
-  name,
-  size = 24
-}: {
-  connectionId?: null | string
+interface RoomBotAvatarProps {
+  connectionId?: string
+  member?: CanonicalRoomMember
   name: string
   size?: number
-}) {
-  const meta = useValue($botMeta) as Record<string, Parameters<typeof botAppearance>[1]>
-  const appearance = botAppearance(name, meta?.[name])
-  const photo = appearance.image && !isBackfilledFacePng(appearance.image) ? appearance.image : undefined
+}
+
+/** A bot's face from its Bot Mode appearance (custom image/pet, else its shape + color). */
+export function RoomBotAvatar({ connectionId, member, name, size = 24 }: RoomBotAvatarProps) {
+  const meta = useValue($botMeta)
+  const roster = useValue($lastRoster)
+  const target = member?.target
+  let own: Parameters<typeof botAppearance>[1]
+  // A peer without a verified owner must not borrow the room host's Portal photo.
+  let portalProfile: null | string = null
+  let ownerConnection = connectionId
+
+  if (target?.kind === 'peer') {
+    // The room's profile/handle can be renamed locally; only its pinned machine and target profile identify the peer.
+    const bot = roster.find(row => {
+      const route = resolveBotConnectionRoute(row).route
+
+      return route && `install:${row.installId}` === target.installation_id && route.targetProfile === target.profile
+    })
+
+    own = bot ? botRosterMeta(bot, meta) : undefined
+    const route = resolveBotConnectionRoute(bot).route
+    ownerConnection = route?.connectionId
+    portalProfile = route?.targetProfile ?? null
+  } else if (connectionId && member && (!target?.kind || target.kind === 'local')) {
+    const profile = typeof target?.profile === 'string' && target.profile ? target.profile : member.profile
+    portalProfile = profile
+
+    const bot = roster.find(row => {
+      const route = resolveBotConnectionRoute(row).route
+
+      return route?.connectionId === connectionId && route.targetProfile === profile
+    })
+
+    // Bare-name metadata belongs only to the legacy local store, never to a same-name remote member.
+    own = meta[`${connectionId}::${profile}`] ?? (bot ? botRosterMeta(bot, meta) : undefined) ??
+      (connectionId === 'local' ? meta[profile] : undefined)
+  }
+
+  const appearance = botAppearance(name, own)
+  const photo = appearance.image && !isBackfilledFacePng(appearance.image) ? appearance.image : null
 
   return (
     <BotBadge
       color={avatarColor(appearance.color, name)}
-      connectionId={connectionId}
+      connectionId={ownerConnection}
       image={photo}
       name={name}
+      portalProfile={portalProfile}
       shape={appearance.shape}
       size={size}
     />

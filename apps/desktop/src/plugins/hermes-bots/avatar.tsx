@@ -1179,7 +1179,7 @@ export function botAppearance(name: string, meta: BotMeta | null | undefined): A
 
 /** A bot where it is shown rather than edited (rows, rooms, a chat's empty state). The redesign draws
  *  agents as their tile there, matching the sidebar; classic and the avatar editors keep the face. */
-export function BotBadge(props: BotFaceProps) {
+export function BotBadge(props: BotFaceProps & { portalProfile?: null | string }) {
   const face = <BotFace {...props} />
   const name = props.name ?? 'default'
 
@@ -1198,8 +1198,8 @@ export function BotBadge(props: BotFaceProps) {
       color={props.color}
       connectionId={props.connectionId}
       fallback={face}
-      image={photo}
-      profile={name}
+      image={props.portalProfile === null ? null : photo}
+      profile={props.portalProfile ?? name}
       shape={props.shape}
       size={props.size ?? 36}
       tileAttributes={{ 'data-bot-face': name }}

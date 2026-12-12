@@ -439,11 +439,15 @@ describe('sidebar snapshot sign-out', () => {
 })
 
 describe('sidebar snapshot write deduplication', () => {
+  // jsdom treats assignment on a Storage instance as writing a named key.
+  // Node's fallback in vitest.setup.ts implements these methods on a plain object.
+  const storageMethods = window.localStorage instanceof Storage ? Storage.prototype : window.localStorage
+
   it.each([false, true])('repairs a failed index write before eviction (reload: %s)', reload => {
-    const originalSetItem = window.localStorage.setItem
+    const originalSetItem = storageMethods.setItem
     const rows = [row('a')]
 
-    window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+    storageMethods.setItem = function mockedSetItem(key: string, value: string) {
       if (key === `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`) {
         throw new DOMException('Quota exceeded', 'QuotaExceededError')
       }
@@ -453,8 +457,9 @@ describe('sidebar snapshot write deduplication', () => {
 
     try {
       saveSidebarSnapshot(localScope, rows)
+      expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
     } finally {
-      window.localStorage.setItem = originalSetItem
+      storageMethods.setItem = originalSetItem
     }
 
     expect(readSidebarSnapshot(localScope)).toHaveLength(1)
@@ -523,11 +528,38 @@ describe('sidebar snapshot write deduplication', () => {
     }
   })
 
+  it('keeps a scope that is in use but unchanged ahead of scopes used less recently', () => {
+    vi.useFakeTimers()
+
+    try {
+      const others = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES }, (_, index) =>
+        sidebarSnapshotScopeKey('local', `other-${index}`)
+      )
+      const rows = [row('a', { last_active: 2_000, title: 'Alpha' })]
+
+      vi.setSystemTime(1_000)
+      saveSidebarSnapshot(localScope, rows)
+
+      for (const [index, scope] of others.entries()) {
+        // The open scope refreshes with the same rows, then another scope is saved.
+        vi.setSystemTime(2_000 + index * 10)
+        saveSidebarSnapshot(localScope, rows)
+        vi.setSystemTime(2_005 + index * 10)
+        saveSidebarSnapshot(scope, [row(`x${index}`, { last_active: 1_000, title: `X${index}` })])
+      }
+
+      expect(readSidebarSnapshot(localScope)?.map(session => session.id)).toEqual(['a'])
+      expect(readSidebarSnapshot(others[0])).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retries saving identical rows after a failed localStorage write', () => {
-    const originalSetItem = window.localStorage.setItem
+    const originalSetItem = storageMethods.setItem
     let failOnce = true
 
-    window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+    storageMethods.setItem = function mockedSetItem(key: string, value: string) {
       if (failOnce && key === localScope) {
         failOnce = false
         throw new DOMException('Quota exceeded', 'QuotaExceededError')
@@ -546,7 +578,7 @@ describe('sidebar snapshot write deduplication', () => {
       saveSidebarSnapshot(localScope, rows)
       expect(readSidebarSnapshot(localScope)?.map(session => session.id)).toEqual(['a'])
     } finally {
-      window.localStorage.setItem = originalSetItem
+      storageMethods.setItem = originalSetItem
     }
   })
 
@@ -555,8 +587,8 @@ describe('sidebar snapshot write deduplication', () => {
       sidebarSnapshotScopeKey('local', `p-${i}`)
     )
     const nowSpy = vi.spyOn(Date, 'now')
-    const originalSetItem = window.localStorage.setItem
-    const originalRemoveItem = window.localStorage.removeItem
+    const originalSetItem = storageMethods.setItem
+    const originalRemoveItem = storageMethods.removeItem
 
     try {
       // Fill storage up to the cap with 8 scopes.
@@ -568,14 +600,14 @@ describe('sidebar snapshot write deduplication', () => {
       // Simulate full storage: writing the 9th scope throws until at least one older scope is evicted.
       let freed = false
 
-      window.localStorage.removeItem = function mockedRemoveItem(key: string) {
+      storageMethods.removeItem = function mockedRemoveItem(key: string) {
         if (key === scopes[0]) {
           freed = true
         }
 
         return originalRemoveItem.call(this, key)
       }
-      window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+      storageMethods.setItem = function mockedSetItem(key: string, value: string) {
         if (key === scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES] && !freed) {
           throw new DOMException('Quota exceeded', 'QuotaExceededError')
         }
@@ -590,8 +622,8 @@ describe('sidebar snapshot write deduplication', () => {
       expect(readSidebarSnapshot(scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES]!)?.map(session => session.id)).toEqual(['r-new'])
     } finally {
       nowSpy.mockRestore()
-      window.localStorage.setItem = originalSetItem
-      window.localStorage.removeItem = originalRemoveItem
+      storageMethods.setItem = originalSetItem
+      storageMethods.removeItem = originalRemoveItem
     }
   })
 

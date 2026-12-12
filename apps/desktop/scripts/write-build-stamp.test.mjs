@@ -39,6 +39,7 @@ test('fromLocalGit reads HEAD + branch + dirty status', () => {
 })
 
 test('fromFallback uses the all-zero placeholder commit', () => {
+  assert.equal(FALLBACK_BRANCH, 'main_ld')
   assert.deepEqual(fromFallback(), {
     commit: FALLBACK_COMMIT,
     branch: FALLBACK_BRANCH,

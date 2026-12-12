@@ -8,6 +8,7 @@ import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
+import { TRANSLATIONS } from './catalog'
 import { useI18n } from './context'
 import { ProfileI18nProvider as I18nProvider } from './profile-provider'
 import { resetAppLocaleRegistry } from './registry'
@@ -34,6 +35,7 @@ function route(profile: string, connectionId: string | null = null) {
 
 afterEach(() => {
   cleanup()
+  window.localStorage.removeItem('hermes.desktop.locale.v1')
   $gateway.set(null)
   $gatewayState.set('idle')
   resetAppLocaleRegistry()
@@ -41,6 +43,28 @@ afterEach(() => {
   route('default')
   Reflect.deleteProperty(window, 'hermesDesktop')
   vi.restoreAllMocks()
+})
+
+it.each([
+  [null, 'zh'],
+  ['ja', 'ja']
+] as const)('keeps the LD fallback through first paint and profile switches with cached locale %s', async (cached, expected) => {
+  if (cached) {
+    window.localStorage.setItem('hermes.desktop.locale.v1', cached)
+  }
+
+  const api = vi.fn(async () => ({}))
+  window.hermesDesktop = { api } as never
+  render(
+    <I18nProvider>
+      <Probe />
+    </I18nProvider>
+  )
+  expect(screen.getByTestId('locale').textContent).toBe(expected)
+  await act(async () => route('coder'))
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(screen.getByTestId('locale').textContent).toBe(expected)
+  expect(window.localStorage.getItem('hermes.desktop.locale.v1')).toBe(cached)
 })
 
 // Regression for #113980: exercise the real provider, API origin binding and
@@ -247,4 +271,59 @@ it('promotes a saved pack language that arrives after the OS-language probe', as
 
   act(() => $gateway.set({ request: koPackRequest() } as never))
   await waitFor(() => expect(screen.getByTestId('locale').textContent).toBe('ko'))
+})
+
+// An agent switch re-reads the language of the new config owner and re-syncs
+// its backend packs. When both match what the window already renders (every
+// agent of one host), the translated tree must not re-render at all; when they
+// differ, the window still switches.
+it('re-renders nothing on a profile switch that keeps the language and packs', async () => {
+  const configs: Record<string, HermesConfigRecord> = {
+    default: { display: { language: 'ko' } },
+    coder: { display: { language: 'ko' } },
+    writer: { display: { language: 'zh' } }
+  }
+
+  window.hermesDesktop = {
+    api: vi.fn(async (request: HermesApiRequest) => structuredClone(configs[request.profile || 'default']))
+  } as never
+  const koPack = koPackRequest()
+
+  const request = vi.fn(async (method: string, params: { lang?: string }) =>
+    method === 'i18n.catalog' && params.lang !== 'ko' ? { lang: params.lang, surface: 'desktop', messages: {} } : koPack(method)
+  )
+
+  let renders = 0
+
+  function CountingProbe() {
+    const { t } = useI18n()
+    renders += 1
+
+    return <span data-testid="save">{t.common.save}</span>
+  }
+
+  act(() => {
+    $gatewayState.set('open')
+    $gateway.set({ request } as never)
+  })
+  render(
+    <I18nProvider>
+      <CountingProbe />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe('저장'))
+  await act(async () => undefined)
+
+  const settled = renders
+  const syncs = request.mock.calls.length
+
+  act(() => route('coder'))
+  await waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(syncs))
+  await waitFor(() => expect(window.hermesDesktop.api).toHaveBeenCalledWith(expect.objectContaining({ profile: 'coder' })))
+  await act(async () => undefined)
+  expect(renders).toBe(settled)
+  expect(screen.getByTestId('save').textContent).toBe('저장')
+
+  act(() => route('writer'))
+  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TRANSLATIONS.zh.common.save))
 })

@@ -247,7 +247,9 @@ class TestLifecycle:
         s = make_session(client, resume_thread_id="stored-1", developer_instructions="SOUL")
         assert s.ensure_started() == s.ensure_started() == "stored-1"
         assert [m for m, _ in client.requests] == ["thread/resume"]
-        assert client.requests[0][1] == {"threadId": "stored-1", "cwd": "/tmp", "personality": "none", "developerInstructions": "SOUL"}
+        assert client.requests[0][1] == {
+            "threadId": "stored-1", "excludeTurns": True, "cwd": "/tmp", "personality": "none", "developerInstructions": "SOUL",
+        }
 
         def refuse(method, params):
             if method == "thread/resume":
@@ -261,6 +263,31 @@ class TestLifecycle:
         assert exc_info.value.thread_id == "gone-1"
         assert s.ensure_started() == "fresh-2"
         assert [m for m, _ in client.requests] == ["thread/resume", "thread/start"]
+        assert "excludeTurns" not in client.requests[1][1]
+
+    @pytest.mark.parametrize("failure", [TimeoutError("slow resume"), CodexAppServerTransportError(-32000, "EOF")])
+    def test_resume_transport_failure_replaces_client_before_submitting_turn(self, failure):
+        from agent.codex_runtime import _start_codex_thread
+
+        stalled, fresh = FakeClient(), FakeClient()
+        clients = iter((stalled, fresh))
+
+        def fail_resume(method, params):
+            assert method == "thread/resume"
+            raise failure
+
+        stalled._request_handler = fail_resume
+        session = CodexAppServerSession(client_factory=lambda **kw: next(clients), resume_thread_id="old",
+                                        history_seed="previous answer")
+        notices = []
+        agent = SimpleNamespace(_codex_session=session, _emit_diagnostic_status=notices.append)
+        assert _start_codex_thread(agent) == "thread-fake-001"
+        assert stalled._closed and fresh._initialized and len(notices) == 1
+        assert [m for m, _ in stalled.requests] == ["thread/resume"]
+        assert fresh.requests[0][1]["developerInstructions"] == "previous answer"
+        fresh.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "completed"})
+        assert session.run_turn("next", turn_timeout=2).error is None
+        assert [m for m, _ in fresh.requests] == ["thread/start", "turn/start"]
 
     def test_close_idempotent(self):
         client = FakeClient()

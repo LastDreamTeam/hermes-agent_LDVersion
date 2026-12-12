@@ -8,6 +8,7 @@ projection, approvals and transcript handling live in sibling modules.
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import queue
@@ -310,10 +311,14 @@ class CodexAppServerClient:
                 self._stderr_lines = self._stderr_lines[-500:]
 
     def _read_stdout(self) -> None:
-        if self._proc.stdout is None:
+        stdout = self._proc.stdout
+        if stdout is None:
             return
         try:
-            for line in iter(self._proc.stdout.readline, b""):
+            # Keep stdin unbuffered, but avoid one syscall per byte of large JSON-RPC frames.
+            if isinstance(stdout, io.FileIO):
+                stdout = io.BufferedReader(stdout)
+            for line in iter(stdout.readline, b""):
                 line = line.strip()
                 if not line:
                     continue

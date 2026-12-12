@@ -175,7 +175,8 @@ REQUEST_PARAMS: dict[str, Spec] = {
     "thread/start": obj(optional={**_THREAD_SETTINGS, "ephemeral": nullable(BOOL), "serviceName": nullable(STR),
                                   "sessionStartSource": nullable(enum("startup", "clear")),
                                   "threadSource": nullable(STR)}),
-    "thread/resume": obj({"threadId": STR}, _THREAD_SETTINGS),
+    # Codex CLI 0.177.3 supports metadata-only resume. Older servers ignore the extra field.
+    "thread/resume": obj({"threadId": STR}, {**_THREAD_SETTINGS, "excludeTurns": BOOL}),
     "turn/start": obj({"threadId": STR, "input": array(USER_INPUT)}, {
         "approvalPolicy": _ASK_FOR_APPROVAL, "approvalsReviewer": _THREAD_SETTINGS["approvalsReviewer"],
         "clientUserMessageId": nullable(STR), "cwd": nullable(STR), "effort": nullable(STR), "model": nullable(STR),

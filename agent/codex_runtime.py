@@ -562,7 +562,7 @@ def _store_codex_thread_id(agent, thread_id: str | None) -> None:
 def _start_codex_thread(agent) -> str:
     """``ensure_started`` with the fail-closed resume policy: a stored thread that codex cannot hand back
     (unknown id, rollout locked by a killed app-server, different thread) is dropped from the session row,
-    the user is told once on the status rail, and a fresh thread starts on the same client."""
+    the user is told once on the status rail, and a fresh thread starts with the prior history seed."""
     from agent.transports.codex_app_server_session import CodexThreadResumeError
     try:
         return agent._codex_session.ensure_started()

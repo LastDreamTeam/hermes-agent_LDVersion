@@ -152,6 +152,7 @@ def test_resume_in_new_process_resumes_the_same_thread(runs):
     assert run.process_requests(1, "thread/start") == [], "resume must not start a fresh thread"
     resumes = run.process_requests(1, "thread/resume")
     assert [r["params"]["threadId"] for r in resumes] == [thread_id], resumes
+    assert resumes[0]["params"]["excludeTurns"] is True
     assert SEED_MARKER not in (resumes[0]["params"].get("developerInstructions") or ""), \
         "a resumed thread already holds the history; seeding it again duplicates the conversation"
     turn_starts = run.process_requests(1, "turn/start")

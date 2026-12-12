@@ -6,7 +6,10 @@ pure in-memory queue/pipe logic, no real process.
 
 from __future__ import annotations
 
+import io
+import json
 import os
+import queue
 import threading
 import time
 from unittest.mock import Mock
@@ -96,3 +99,28 @@ def test_stdout_eof_fails_in_flight_request_promptly():
     assert client._pending == {}
     client._fail_pending_requests("codex app-server client is closing")  # idempotent
     client._proc.stdout.close()
+
+
+def test_large_stdout_frames_are_drained_without_per_byte_reads(tmp_path):
+    """Exercise the raw binary stream returned by Popen(bufsize=0) without a timing threshold."""
+    class CountingFile(io.FileIO):
+        reads = 0
+
+        def read(self, size=-1):
+            self.reads += 1
+            return super().read(size)
+
+        def readinto(self, buffer):
+            self.reads += 1
+            return super().readinto(buffer)
+
+    frames = [{"method": "item/completed", "params": {"text": "x" * 131072}}, {"method": "turn/completed"}]
+    path = tmp_path / "stdout.jsonl"
+    path.write_bytes(b"".join(json.dumps(frame).encode() + b"\n" for frame in frames))
+    client = _bare_client()
+    client._notifications = queue.Queue()
+    with CountingFile(path, "rb") as stream:
+        client._proc.stdout = stream
+        client._read_stdout()
+        assert [client.take_notification(timeout=0) for _ in frames] == frames
+        assert stream.reads < 256

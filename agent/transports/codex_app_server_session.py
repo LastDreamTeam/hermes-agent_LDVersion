@@ -261,7 +261,7 @@ class CodexAppServerSession:
     def ensure_started(self) -> str:
         """Spawn, handshake, and ``thread/start`` (or ``thread/resume`` for a stored id); idempotent, returns
         the codex thread id. A failed resume raises :class:`CodexThreadResumeError` once; the next call
-        starts a fresh thread on the same handshaken client."""
+        starts a fresh thread, reusing the client only if its transport is healthy."""
         if self._thread_id is not None:
             return self._thread_id
         if self._client is None:
@@ -305,7 +305,16 @@ class CodexAppServerSession:
         carries the CURRENT prompt composition and provider (accepted by the resume schema, codex 0.147)."""
         assert self._client is not None
         try:
-            result = self._client.request("thread/resume", {"threadId": wanted, **params}, timeout=15)
+            # Codex retains the history. We only need the ID, and serializing all prior tool
+            # outputs back over stdio can exhaust the entire resume deadline.
+            result = self._client.request("thread/resume", {"threadId": wanted, **params, "excludeTurns": True}, timeout=15)
+        except (TimeoutError, CodexAppServerTransportError) as exc:
+            # No turn has been submitted. Retire the unresponsive client before the runtime
+            # starts a fresh thread with the saved history seed.
+            self._close_client()
+            if self._closed:
+                raise
+            raise CodexThreadResumeError(wanted, str(exc)) from exc
         except CodexAppServerError as exc:
             raise CodexThreadResumeError(wanted, exc.message) from exc
         thread_id = _extract_thread_id(result)
@@ -319,11 +328,14 @@ class CodexAppServerSession:
         self._closed = True
         with self._active_turn_lock:
             self._active_turn_id = None
-        if self._client is not None:
-            with contextlib.suppress(Exception):  # pragma: no cover - best-effort cleanup
-                self._client.close()
-        self._client = None
+        self._close_client()
         self._thread_id = None
+
+    def _close_client(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            with contextlib.suppress(Exception):  # pragma: no cover - best-effort cleanup
+                client.close()
 
     def request_interrupt(self) -> None:
         """Idempotent: signal the active turn loop to issue turn/interrupt and unwind."""

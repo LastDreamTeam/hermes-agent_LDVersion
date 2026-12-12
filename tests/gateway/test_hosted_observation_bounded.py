@@ -79,6 +79,13 @@ def test_watcher_delivers_terminal_once_with_bounded_polls_past_the_response_cap
         watched = [size for operation, size in polls if operation not in {'create', 'submit'}]
         assert watched and 'history' not in [operation for operation, _ in polls]
         assert max(watched) < _MAX_RESPONSE_BYTES
+        from tui_gateway.hosted_room_driver import HostedRoomRuntime
+        # The driver polls separately from the watcher, even on a cold recovery.
+        attempt = dict(identity=HostedTaskIdentity('room', 'task', 'thread', 'turn'), execution_generation=1)
+        observed = HostedRoomRuntime._terminal_from_history(rpc, 'default', sid, attempt)
+        assert observed.result == _bounded_terminal_result({'message_id': receipt['admission_id'], 'text': final})
+        assert polls[-1][0] == 'results' and polls[-1][1] < _MAX_RESPONSE_BYTES
+        assert not any(op == 'history' for op, _ in polls)
         # Explicit recovery after the callback identity is lost still finds the receipt, once.
         history = rpc.history(**coords, session_id=sid)
         assert [m['settlement_id'] for m in history if m.get('task_id') == 'task'] == [receipt['admission_id']]

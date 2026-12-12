@@ -91,6 +91,47 @@ def test_local_hosted_member_revoked_during_preparation_is_not_admitted(hosted_o
     assert len(rows) == (1 if revocation is None else 0)
 
 
+@pytest.mark.parametrize('reply', ['answer', None])
+def test_driver_observation_never_hydrates_member_transcript(hosted_owner, monkeypatch, reply):
+    from gateway import session_local_recovery
+    from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.gateway.hosted_rooms import HostedTaskIdentity
+    from tui_gateway.hosted_room_driver import HostedRoomRuntime
+
+    authority, loop, principal, _ = hosted_owner
+    allowed = True
+    rpc = HostedRoomAuthorityRPC(authority, loop, room_id='room', member_id='member', profile='default',
+                                 principal=principal, authorize=lambda *args: allowed)
+    coords = dict(profile='default', source='bot_room')
+    sid = rpc.create(**coords, title='Group: room')['session_id']
+    task = HostedTaskIdentity('room', 'task', 'thread', 'turn')
+    delivered = []
+    rpc.submit(**coords, session_id=sid, task=task, prompt='input', execution_generation=2,
+               on_terminal=delivered.append)
+    store = authority.persistence
+    row = store.admissions.claim(epoch=authority.epoch, session_id=sid)
+
+    def observe(generation):
+        return HostedRoomRuntime._terminal_from_history(
+            rpc, 'default', sid, {'identity': task, 'execution_generation': generation})
+
+    async def unexpected_read(*args):
+        pytest.fail("observation hydrated the member's history")
+
+    monkeypatch.setattr(session_local_recovery, 'prepare_history', unexpected_read)
+    assert observe(2) is None
+    store.admissions.settle(epoch=authority.epoch, admission_id=row.admission_id, generation=row.generation,
+                            outcome='completed', result={'result': {'final_response': reply}, 'usage': {}})
+    assert observe(1) is None and not delivered
+    assert observe(2).result['text'] == (reply or '')
+    assert observe(2).settlement_id == row.admission_id and len(delivered) == 1
+    assert rpc.info(**coords, session_id=sid)['status'] == 'idle'
+    allowed = False
+    with pytest.raises(AuthorityRefusal, match='permission_denied'):
+        observe(2)
+
+
 def test_room_binding_exact_retry_terminal_history_and_unknown(hosted_owner):
     from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
     from persistence.gateway.hosted_rooms import HostedTaskIdentity

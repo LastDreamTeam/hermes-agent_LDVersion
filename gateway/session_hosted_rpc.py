@@ -22,6 +22,10 @@ _RESULTLESS_OUTCOMES = frozenset({'interrupted', 'cancelled'})
 _RESULTS_BUDGET_BYTES = 384 * 1024
 
 
+def _hosted_request_id(task, generation):
+    return 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+
+
 class HostedRoomAuthorityRPC:
     accepts_attachments = True  # submit resolves event-bound bytes per member
 
@@ -115,13 +119,22 @@ class HostedRoomAuthorityRPC:
         await self.authority.resolve(self.principal, self.ref)
         return {'session_id': self.ref.session_id, 'title': f'Group: {self.room_id}'}
 
-    def _rows(self):
+    def _rows(self, *, pending_only=False, request_id=None, admission_id=None):
         self.authority.authorize(self.principal, self.ref, 'session:read')
         from gateway.session_authority import admission_row
-        rows = [admission_row(row) for row in authority_persistence(self.authority).admissions.list(
-            session_id=self.ref.session_id, pending_only=False)]
+        admissions = authority_persistence(self.authority).admissions
+        sid = self.ref.session_id
+        if admission_id is not None:
+            records = admissions.match(session_id=sid, admission_id=admission_id)
+        elif request_id is not None:
+            exact = admissions.find(principal_id=self.principal.subject, session_id=sid, request_id=request_id)
+            # Historical owner aliases or a differently serialized request still need the full check.
+            records = [exact] if exact else admissions.list(session_id=sid, pending_only=False)
+        else:
+            records = admissions.list(session_id=sid, pending_only=pending_only)
         result = []
-        for row in rows:
+        for record in records:
+            row = admission_row(record)
             if not same_owner(row['principal_id'], self.principal.subject) or not row['request_id'].startswith('hosted:'):
                 continue
             try:
@@ -142,7 +155,7 @@ class HostedRoomAuthorityRPC:
             raise AuthorityRefusal('storage_unavailable')
         value = saved['result'] if saved is not None else {}
         status = {'completed': 'settled', 'interrupted': 'cancelled', 'cancelled': 'cancelled'}.get(row['outcome'], 'failed')
-        receipt = {'status': status, 'text': value.get('final_response', ''),
+        receipt = {'status': status, 'text': str(value.get('final_response') or ''),
                    'message_id': row['admission_id'], 'settlement_id': row['admission_id'],
                    'task_id': task.task_id, 'execution_generation': generation}
         live = self.authority.sessions.get(self.ref.session_id)
@@ -158,7 +171,7 @@ class HostedRoomAuthorityRPC:
 
     async def _submit(self, params):
         task, generation = params['task'], params['execution_generation']
-        request_id = 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+        request_id = _hosted_request_id(task, generation)
         # Refuse unknown before submit: submit itself schedules the queue on retries.
         rows = self._rows()
         if any(row['status'] == 'unknown' for row, _, _ in rows):
@@ -227,10 +240,26 @@ class HostedRoomAuthorityRPC:
         if wanted is not None and (not isinstance(wanted, list) or len(wanted) > 256
                                    or not all(isinstance(i, str) and i for i in wanted)):
             raise AuthorityRefusal('invalid_params')
+        attempt = params.get('receipt_for')
+        request_id = None
+        if attempt is not None:
+            if (not isinstance(attempt, list) or len(attempt) != 2 or not isinstance(attempt[0], dict)
+                    or type(attempt[1]) is not int or attempt[1] < 1):
+                raise AuthorityRefusal('invalid_params')
+            try:
+                identity = HostedTaskIdentity(**attempt[0])
+            except (TypeError, ValueError) as exc:
+                raise AuthorityRefusal('invalid_params') from exc
+            if identity.room_id != self.room_id:
+                raise AuthorityRefusal('permission_denied')
+            request_id = _hosted_request_id(identity, attempt[1])
         from tui_gateway.hosted_room_driver import MAX_TERMINAL_TEXT_BYTES
         receipts, used = [], 0
-        for row, task, generation in reversed(self._rows()):
+        single = wanted[0] if wanted and len(wanted) == 1 else None
+        for row, task, generation in reversed(self._rows(request_id=request_id, admission_id=single)):
             if row['status'] != 'terminal' or (wanted is not None and row['admission_id'] not in wanted):
+                continue
+            if attempt is not None and (task != identity or generation != attempt[1]):
                 continue
             receipt = self._terminal(row, task, generation)
             raw = receipt['text'].encode('utf-8')
@@ -243,9 +272,11 @@ class HostedRoomAuthorityRPC:
         return receipts[::-1]
 
     async def _info(self, params):
-        rows = self._rows()
+        # A fresh private-socket producer owns no callbacks. Its status read only
+        # needs pending rows, never settled results for every previous turn.
+        rows = self._rows(pending_only=not self.callbacks)
         for row, task, generation in rows:
-            if row['status'] == 'terminal':
+            if row['status'] == 'terminal' and row['admission_id'] in self.callbacks:
                 self._terminal(row, task, generation)
         current = next(((row, task, generation) for row, task, generation in rows if row['status'] in {'started', 'unknown', 'queued'}), None)
         result = {'active': current is not None and current[0]['status'] != 'unknown',
@@ -335,6 +366,12 @@ class HostedRoomAuthorityRPC:
 
     def history(self, *, profile, session_id, source):
         return self._call('history', profile=profile, session_id=session_id, source=source)
+
+    def terminal_history(self, *, profile, session_id, source, identity, execution_generation):
+        """Driver-only projection. Filter before the private socket's byte budget, even on recovery."""
+        rows = self._call('results', profile=profile, session_id=session_id, source=source,
+                          receipt_for=[asdict(identity), execution_generation])
+        return [{**row, 'role': 'assistant', 'content': row['text']} for row in rows]
 
     def results(self, *, profile, session_id, source, admission_ids=None):
         return self._call('results', profile=profile, session_id=session_id, source=source,

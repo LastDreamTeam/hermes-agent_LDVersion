@@ -491,9 +491,14 @@ class HostedRoomRuntime:
     def _terminal_from_history(
         transport: InternalSessionRPC, profile: str, session_id: str, task: Mapping[str, Any]
     ) -> _TerminalReceipt | None:
-        return _find_terminal_receipt(
-            transport.history(**_session_kw(profile, session_id)),
-            task["identity"], int(task["execution_generation"]))
+        # A canonical room polls several times a second. Only the durable receipt
+        # can settle this attempt. Older and peer transports still expose history.
+        identity, generation = task["identity"], int(task["execution_generation"])
+        coords = _session_kw(profile, session_id)
+        project = getattr(transport, "terminal_history", None)
+        history = (project(**coords, identity=identity, execution_generation=generation)
+                   if callable(project) else transport.history(**coords))
+        return _find_terminal_receipt(history, identity, generation)
 
     def _peer_stop_acknowledged(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
         """Probe a peer's exact durable terminal Stop receipt before reading history."""

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactElement, type ReactNode, useState } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -7,6 +7,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { LogView } from '@/components/ui/log-view'
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
+import { INSTALLER_URL, RELEASE_NOTES_URL } from '@/lib/distribution-links'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw } from '@/lib/icons'
 import { rollbackRelease } from '@/lib/update-copy'
 import { cn } from '@/lib/utils'
@@ -25,9 +26,6 @@ import {
   type UpdateApplyState,
   type UpdateTarget
 } from '@/store/updates'
-
-const RELEASE_NOTES_URL = 'https://github.com/NousResearch/hermes-agent/releases'
-const INSTALLER_URL = 'https://hermes-agent.nousresearch.com/'
 
 export type UpdateStatusTone = 'idle' | 'available' | 'error' | 'unsupported'
 
@@ -369,8 +367,10 @@ export function VersionBundleNotice({ version }: { version: DesktopVersionInfo |
               <a
                 href={INSTALLER_URL}
                 onClick={event => {
-                  event.preventDefault()
-                  void window.hermesDesktop?.openExternal?.(INSTALLER_URL)
+                  if (window.hermesDesktop?.openExternal) {
+                    event.preventDefault()
+                    void window.hermesDesktop.openExternal(INSTALLER_URL)
+                  }
                 }}
                 rel="noreferrer"
                 target="_blank"
@@ -447,7 +447,6 @@ export function useUpdateStatusView(target: UpdateTarget) {
   const status = useStore(isBackend ? $backendUpdateStatus : $updateStatus)
   const checking = useStore(isBackend ? $backendUpdateChecking : $updateChecking)
   const apply = useStore(isBackend ? $backendUpdateApply : $updateApply)
-  const [justChecked, setJustChecked] = useState<boolean>(false)
 
   const view = deriveUpdateStatus({
     apply,
@@ -461,15 +460,12 @@ export function useUpdateStatusView(target: UpdateTarget) {
   })
 
   const handleCheck = async (): Promise<void> => {
-    setJustChecked(false)
-    const next = await (isBackend ? checkBackendUpdates({ force: true }) : checkUpdates({ force: true }))
-    setJustChecked(Boolean(next))
+    await (isBackend ? checkBackendUpdates({ force: true }) : checkUpdates({ force: true }))
   }
 
   return {
     checking,
     handleCheck,
-    justChecked,
     lastChecked: u.lastChecked(relativeTime(status?.fetchedAt, u)),
     status,
     view
@@ -485,7 +481,7 @@ function UpdateStatusCardBody({
 }): ReactElement {
   const { t } = useI18n()
   const u = t.updates
-  const { checking, handleCheck, justChecked, status, view } = useUpdateStatusView(target)
+  const { checking, handleCheck, lastChecked, view } = useUpdateStatusView(target)
 
   return (
     <div
@@ -511,12 +507,7 @@ function UpdateStatusCardBody({
             ) : (
               <p className="mt-1 text-xs text-muted-foreground">{view.error}</p>
             ))}
-          {view.tone !== 'unsupported' && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {u.lastChecked(relativeTime(status?.fetchedAt, u))}
-              {justChecked && !checking ? u.justNowSuffix : ''}
-            </p>
-          )}
+          {view.tone !== 'unsupported' && <p className="mt-1 text-xs text-muted-foreground">{lastChecked}</p>}
         </div>
       </div>
 
@@ -539,8 +530,10 @@ function UpdateStatusCardBody({
               <a
                 href={RELEASE_NOTES_URL}
                 onClick={event => {
-                  event.preventDefault()
-                  void window.hermesDesktop?.openExternal?.(RELEASE_NOTES_URL)
+                  if (window.hermesDesktop?.openExternal) {
+                    event.preventDefault()
+                    void window.hermesDesktop.openExternal(RELEASE_NOTES_URL)
+                  }
                 }}
                 rel="noreferrer"
                 target="_blank"

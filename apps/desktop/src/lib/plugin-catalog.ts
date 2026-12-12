@@ -21,6 +21,7 @@
 import { type ConnectionState, PLUGIN_CATALOG_NAME_RE } from '@hermes/shared'
 import type { ReadableAtom } from 'nanostores'
 
+import { SITE } from '@/lib/distribution-links'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
@@ -31,7 +32,7 @@ export const CATALOG_ORIGIN = 'https://hermes-agent.nousresearch.com'
 export const PLUGIN_CATALOG_URL = `${CATALOG_ORIGIN}/docs/api/plugins.json`
 export const PLUGIN_CATALOG_DOCS_URL = `${CATALOG_ORIGIN}/docs/user-guide/features/plugin-catalog`
 export const SKILLS_DOCS_URL = `${CATALOG_ORIGIN}/docs/user-guide/features/skills`
-export const SUBMIT_MOD_URL = 'https://github.com/NousResearch/hermes-agent/compare'
+export const SUBMIT_MOD_URL = `${SITE}/compare`
 
 const FETCH_TIMEOUT_MS = 15_000
 const LOOKUP_TIMEOUT_MS = 20_000

@@ -160,6 +160,24 @@ def test_bundled_pricing_skips_endpoint_metadata(monkeypatch):
     assert entry.source == "official_docs_snapshot"
 
 
+@pytest.mark.parametrize("prompt, multiplier", [(199_999, 1), (200_000, 2), (200_001, 2)])
+def test_nous_grok_long_context_prices_entire_prompt_including_cache(monkeypatch, prompt, multiplier):
+    pricing = {"prompt": "0.000002", "completion": "0.000006", "input_cache_read": "0.0000005"}
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata",
+                        lambda *_a, **_k: {"x-ai/grok-4.7": {"pricing": pricing}})
+    usage = CanonicalUsage(input_tokens=prompt - 150_000, cache_read_tokens=150_000, output_tokens=100)
+    result = estimate_usage_cost("x-ai/grok-4.7", usage, provider="nous")
+    base = Decimal((prompt - 150_000) * 2 + 75_000 + 600) / 1_000_000
+    assert result.amount_usd == base * multiplier
+    assert result.status == "estimated"
+    custom = estimate_usage_cost("x-ai/grok-4.7", usage, provider="nous", base_url="https://proxy.invalid/v1")
+    assert custom.amount_usd == base
+    pricing["prompt"] = "0.000001"
+    assert estimate_usage_cost("x-ai/grok-4.7", usage, provider="nous").amount_usd == (
+        base - Decimal(prompt - 150_000) / 1_000_000
+    )
+
+
 def test_unknown_model_falls_back_to_endpoint_metadata(monkeypatch):
     """Models absent from the bundled table still use endpoint pricing."""
     monkeypatch.setattr(

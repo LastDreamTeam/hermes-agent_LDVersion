@@ -642,6 +642,25 @@ def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
     )
 
 
+def _nous_context_tier(route: BillingRoute, entry: PricingEntry) -> PricingEntry:
+    """Nous lists the 200k inclusive cutover in the model description, not the rate table.
+    Use the published xAI long rates only while the exact route and standard quote match.
+    https://docs.grok.com/developers/pricing · https://inference-api.nousresearch.com/v1/models
+    """
+    if (route.provider != "nous" or route.model != "x-ai/grok-4.7"
+            or (route.base_url or "").rstrip("/") != _NOUS_DEFAULT_BASE_URL
+            or entry.tier_threshold_tokens is not None
+            or (entry.input_cost_per_million, entry.cache_read_cost_per_million, entry.output_cost_per_million)
+            != (Decimal("2"), Decimal("0.5"), Decimal("6"))):
+        return entry
+    # The common estimator uses a strict '>' comparison on the full prompt, including cache reads.
+    return replace(
+        entry, tier_threshold_tokens=200_000 - 1, input_cost_per_million_above=Decimal("4"),
+        cache_read_cost_per_million_above=Decimal("1"), output_cost_per_million_above=Decimal("12"),
+        pricing_version="nous-grok-4.7-xai-tier-estimate-2026-12",
+    )
+
+
 def get_pricing_entry(
     model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_key: Optional[str] = None,
@@ -662,7 +681,7 @@ def get_pricing_entry(
             pricing_version="openai-compatible-models-api",
         )
         if entry:
-            return entry
+            return _nous_context_tier(route, entry)
     return _models_dev_pricing_entry(route)
 
 

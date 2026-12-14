@@ -202,6 +202,7 @@ export const zhHantBoot = {
       restarting: '後端正在重新啟動以載入更新…',
       notAvailable: '此後端無法更新。',
       failed: '後端更新失敗。',
+      unconfirmed: '暫時無法確認更新結果，後端可能仍在建置。請先重新整理頁面查看進度，避免重複更新。',
       noReturn: '後端未恢復連線。更新可能未完成——請檢查後端主機。'
     },
     // Restored About-card strings (moved from `settings.about.*` to `updates.*`).

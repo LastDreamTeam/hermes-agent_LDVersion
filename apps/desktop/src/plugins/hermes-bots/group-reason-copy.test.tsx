@@ -3,10 +3,14 @@ import type { ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 const selection = vi.hoisted(() => ({ locale: 'en' }))
-vi.mock('@hermes/plugin-sdk', async () => ({
-  ...await (await import('./group-test-utils')).pluginSdkMock({}),
-  Tip: ({ children, label }: { children: ReactNode; label: string }) => <div title={label}>{children}</div>
-}))
+vi.mock('@hermes/plugin-sdk', async () => {
+  const { TRANSLATIONS } = await import('@/i18n/catalog')
+  return {
+    ...await (await import('./group-test-utils')).pluginSdkMock({}),
+    useI18n: () => ({ locale: selection.locale, t: TRANSLATIONS[selection.locale as keyof typeof TRANSLATIONS] }),
+    Tip: ({ children, label }: { children: ReactNode; label: string }) => <div title={label}>{children}</div>
+  }
+})
 vi.mock('./canonical-group-labels', async () => {
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
 

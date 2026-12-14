@@ -3920,6 +3920,7 @@ export const deOverrides = {
     nav: {
       'new-session': 'Neue Session',
       capabilities: 'Fähigkeiten',
+      market: 'Hermes Market',
       messaging: 'Messaging',
       artifacts: 'Artefakte',
       cron: 'Geplante Jobs',
@@ -4654,6 +4655,8 @@ export const deOverrides = {
       restarting: 'Backend startet neu, um das Update zu laden…',
       notAvailable: 'Kein Update für dieses Backend verfügbar.',
       failed: 'Backend-Update fehlgeschlagen.',
+      unconfirmed:
+        'Das Update konnte nicht bestätigt werden. Der Build des Backends läuft möglicherweise noch. Laden Sie die Seite neu und prüfen Sie den Fortschritt, bevor Sie es erneut versuchen.',
       noReturn:
         'Das Backend kam nicht wieder online. Das Update wurde möglicherweise nicht abgeschlossen — prüfen Sie den Backend-Host.'
     }

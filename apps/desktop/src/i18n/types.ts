@@ -3559,6 +3559,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       restarting: string
       notAvailable: string
       failed: string
+      unconfirmed: string
       noReturn: string
       owed: (steps: string) => string
     }

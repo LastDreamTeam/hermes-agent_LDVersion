@@ -8,6 +8,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
+import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { $cronJobs } from '@/store/cron'
 import {
@@ -88,6 +89,24 @@ it.each([
   const navigate = mount()
   fireEvent.click(screen.getByRole('button', { name: label }))
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
+})
+
+it.each([
+  ['zh', '插件市场'],
+  ['zh-hant', '外掛市集']
+] as const)('opens the localized market from the %s rail', (locale, label) => {
+  const navigate = vi.fn()
+  render(
+    <I18nProvider configClient={null} initialLocale={locale}>
+      <MemoryRouter>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav onNavigate={navigate} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    </I18nProvider>
+  )
+  fireEvent.click(screen.getByRole('button', { name: label }))
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
 })
 
 it('lands Routines on its list, even when a routine is open on Routines already', () => {

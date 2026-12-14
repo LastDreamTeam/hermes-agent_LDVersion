@@ -3911,6 +3911,7 @@ export const esOverrides = {
     nav: {
       'new-session': 'Nueva sesión',
       capabilities: 'Capacidades',
+      market: 'Hermes Market',
       messaging: 'Mensajería',
       artifacts: 'Artefactos',
       cron: 'Tareas programadas',
@@ -4647,6 +4648,8 @@ export const esOverrides = {
       restarting: 'Reiniciando el backend para cargar la actualización…',
       notAvailable: 'La actualización no está disponible para este backend.',
       failed: 'Falló la actualización del backend.',
+      unconfirmed:
+        'No se pudo confirmar la actualización. Es posible que el backend siga compilándose. Recarga la página para comprobar el progreso antes de volver a intentarlo.',
       noReturn:
         'El backend no volvió a estar disponible. Puede que la actualización no se haya completado; revisa el host del backend.'
     }

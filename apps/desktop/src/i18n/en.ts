@@ -3405,6 +3405,7 @@ export const en: Translations = {
     nav: {
       'new-session': 'New session',
       capabilities: 'Capabilities',
+      market: 'Hermes Market',
       messaging: 'Messaging',
       artifacts: 'Artifacts',
       cron: 'Scheduled jobs',
@@ -4127,6 +4128,7 @@ export const en: Translations = {
       restarting: 'Backend restarting to load the update…',
       notAvailable: 'Update not available for this backend.',
       failed: 'Backend update failed.',
+      unconfirmed: 'Could not confirm the update. The backend may still be building. Refresh to check progress before retrying.',
       noReturn: 'Backend didn’t come back online. The update may not have completed — check the backend host.',
       owed: steps => `Backend updated, but still owed: ${steps}. Re-run \`hermes update\` to finish them.`
     },

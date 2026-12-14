@@ -72,8 +72,7 @@ const BUILTIN_PAGES: Record<string, BuiltinPage> = {
   [CAPABILITIES_ROUTE]: {
     render: () => <CapabilitiesView surface="capabilities" />,
     title: 'Capabilities',
-    // The redesign names this destination "Hermes Market"; classic keeps "Capabilities".
-    label: () => 'Hermes Market'
+    label: t => t.sidebar.nav.market
   },
   [INBOX_ROUTE]: { render: () => <InboxView />, title: 'Inbox', label: t => t.sidebar.nav.inbox },
   [CRON_ROUTE]: {

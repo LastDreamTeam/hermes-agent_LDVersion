@@ -200,6 +200,7 @@ export const arChrome = {
     nav: {
       'new-session': 'جلسة جديدة',
       capabilities: 'المهارات',
+      market: 'Hermes Market',
       messaging: 'المراسلة',
       artifacts: 'العناصر',
       cron: 'المهام المجدولة',

@@ -3927,6 +3927,7 @@ export const frOverrides = {
     nav: {
       'new-session': 'Nouvelle session',
       capabilities: 'Capacités',
+      market: 'Hermes Market',
       messaging: 'Messagerie',
       artifacts: 'Artefacts',
       cron: 'Tâches planifiées',
@@ -4663,6 +4664,8 @@ export const frOverrides = {
       restarting: 'Redémarrage du backend pour charger la mise à jour…',
       notAvailable: 'Mise à jour indisponible pour ce backend.',
       failed: 'Échec de la mise à jour du backend.',
+      unconfirmed:
+        'Impossible de confirmer la mise à jour. La compilation du backend est peut-être toujours en cours. Actualisez la page pour vérifier la progression avant de réessayer.',
       noReturn:
         "Le backend ne s'est pas reconnecté. La mise à jour n'est peut-être pas terminée — vérifiez l'hôte du backend."
     }

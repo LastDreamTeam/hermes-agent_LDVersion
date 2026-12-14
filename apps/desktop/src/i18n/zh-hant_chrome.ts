@@ -88,6 +88,7 @@ export const zhHantChrome = {
     nav: {
       'new-session': '新工作階段',
       capabilities: '技能與工具',
+      market: '外掛市集',
       messaging: '訊息平台',
       artifacts: '成品',
       cron: '排程工作',

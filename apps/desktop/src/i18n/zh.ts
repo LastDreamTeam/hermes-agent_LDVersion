@@ -3385,6 +3385,7 @@ export const zhOverrides = {
     nav: {
       'new-session': '新建会话',
       capabilities: '技能与工具',
+      market: '插件市场',
       messaging: '消息平台',
       artifacts: '产物',
       cron: '定时任务',
@@ -4042,6 +4043,7 @@ export const zhOverrides = {
       restarting: '后端正在重启以加载更新…',
       notAvailable: '此后端无法更新。',
       failed: '后端更新失败。',
+      unconfirmed: '暂时无法确认更新结果，后端可能仍在构建。请先刷新查看进度，避免重复更新。',
       noReturn: '后端未恢复在线。更新可能未完成——请检查后端主机。'
     },
     // Update-status overlay + version-details (mechanism-aware update UI).

@@ -2731,6 +2731,7 @@ export const ruOverrides = {
     nav: {
       'new-session': 'Новый сеанс',
       capabilities: 'Возможности',
+      market: 'Hermes Market',
       messaging: 'Сообщения',
       artifacts: 'Артефакты',
       cron: 'Запланированные задачи',
@@ -3394,6 +3395,8 @@ export const ruOverrides = {
       restarting: 'Бэкенд перезапускается для загрузки обновления…',
       notAvailable: 'Обновление недоступно для этого бэкенда.',
       failed: 'Не удалось обновить бэкенд.',
+      unconfirmed:
+        'Не удалось подтвердить обновление. Возможно, сборка бэкенда ещё идёт. Перед повторной попыткой обновите страницу и проверьте ход сборки.',
       noReturn: 'Бэкенд не вернулся в сеть. Обновление могло не завершиться — проверьте хост бэкенда.'
     },
     // Restored About-card strings (moved from `settings.about.*` to `updates.*`).

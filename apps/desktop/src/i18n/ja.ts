@@ -2526,6 +2526,7 @@ export const jaOverrides = {
     nav: {
       'new-session': '新しいセッション',
       capabilities: 'スキルとツール',
+      market: 'Hermes Market',
       messaging: 'メッセージング',
       artifacts: 'アーティファクト',
       cron: 'スケジュール済みジョブ',
@@ -3191,6 +3192,8 @@ export const jaOverrides = {
       restarting: 'バックエンドが更新を読み込むため再起動しています…',
       notAvailable: 'このバックエンドでは更新を利用できません。',
       failed: 'バックエンドの更新に失敗しました。',
+      unconfirmed:
+        '更新結果を確認できませんでした。バックエンドのビルドが続いている可能性があります。再試行する前にページを再読み込みして進捗を確認してください。',
       noReturn:
         'バックエンドがオンラインに戻りませんでした。更新が完了していない可能性があります。バックエンドホストを確認してください。'
     },

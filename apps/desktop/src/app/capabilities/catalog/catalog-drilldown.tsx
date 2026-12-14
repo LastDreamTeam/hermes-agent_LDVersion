@@ -8,8 +8,6 @@ import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-dat
 import type { CatalogFacets, CatalogSortChoice } from './catalog-query'
 import { categoryKey, categoryLabel, type SkillCategoryGrouping } from './skills-category-groups'
 
-const MARKET_TITLE = 'Hermes Market'
-
 export interface CatalogDrilldown {
   category: string
   /** Every raw feed key behind the canonical category; the drill stays active while all are picked. */
@@ -198,8 +196,8 @@ export function CatalogDrilldownHead({
   return (
     <header className="catalog-drilldown-head">
       <PageBreadcrumb
-        items={[{ label: MARKET_TITLE, onClick: onBack }, { label }]}
-        label={MARKET_TITLE}
+        items={[{ label: t.sidebar.nav.market, onClick: onBack }, { label }]}
+        label={t.sidebar.nav.market}
       />
       <h1 className="catalog-drilldown-title">{label}</h1>
       <p className="catalog-drilldown-subtitle">

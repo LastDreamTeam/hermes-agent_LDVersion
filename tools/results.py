@@ -38,6 +38,7 @@ import shlex
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
@@ -847,6 +848,14 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
+_CONNECTOR_ARCHIVE_RE = re.compile(r"(?:^|[/\\])cache[/\\]spillover[/\\]connector-[a-f0-9]{32}\.txt$")
+
+
+def is_pageable_archive(path: str) -> bool:
+    """Byte-exact prune and connector archives need a wrapped view for line-based read_file."""
+    return is_pruned_archive(path) or bool(_CONNECTOR_ARCHIVE_RE.search(path))
+
+
 def _json_archive_text(raw: str) -> str:
     """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
     if raw.lstrip().startswith("["):
@@ -951,7 +960,7 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
 
 
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
-                             file_path: str) -> str:
+                             file_path: str, status: str = "") -> str:
     """Build the <persisted-output> replacement block."""
     size_kb = original_size / 1024
     size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
@@ -959,6 +968,7 @@ def _build_persisted_message(preview: str, has_more: bool, original_size: int,
         f"{PERSISTED_OUTPUT_TAG}\n"
         f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
         f"Full output saved to: {file_path}\n"
+        f"{status}"
         "Use the read_file tool with offset and limit to access specific sections of this output.\n"
         "Recovery: page through the saved file with read_file (offset/limit) or "
         "process it with execute_code — do NOT re-request the same data from the "
@@ -981,6 +991,45 @@ def extract_persisted_path(content: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def _spill_connector_batch(content: str, env, config: BudgetConfig) -> str:
+    """Only connector-only tool_call batches retain the wrapper after dispatch. Match the
+    actual assemble_results envelope and keep a complete response if it cannot be archived."""
+    from tools.connectors.gateway.names import parse_connector_name
+
+    try:
+        batch = json.loads(content)
+    except (ValueError, RecursionError):
+        return content
+    if not isinstance(batch, dict) or set(batch) != {"results", "total_count", "success_count", "error_count"}:
+        return content
+    entries = batch["results"]
+    if not isinstance(entries, list) or not entries or batch.get("total_count") != len(entries):
+        return content
+    if not all(isinstance(item, dict) and parse_connector_name(item.get("name")) for item in entries):
+        return content
+    errors = [{"index": i, "error": item["error"]} for i, item in enumerate(entries) if "error" in item]
+    if batch["error_count"] != len(errors) or batch["success_count"] != len(entries) - len(errors):
+        return content
+    details = json.dumps(errors, ensure_ascii=False) if errors else ""
+    if len(details) > config.preview_size:
+        return content  # Never hide or truncate an error in the tighter budget.
+    backend = _archive_backend()
+    if backend is None or (backend != "local" and env is None):
+        return content
+    # Tool call ids may repeat on a retry. Never replace an earlier receipt.
+    path = _write_to_spillover(content, f"connector-{uuid.uuid4().hex}.txt", exclusive=True)
+    if not path:
+        return content
+    visible = path if _is_host_side_env(env) else _sandbox_visible_spillover_path(path, env)
+    if not visible:
+        return content
+    status = f"Connector batch: {len(entries)} calls, {len(errors)} failed. Check each result before retrying.\n"
+    if details:
+        status += f"Errors: {details}\n"
+    preview, more = generate_preview(content, max_chars=config.preview_size)
+    return _build_persisted_message(preview, more, len(content), visible, status)
+
+
 def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, env=None,
                               config: BudgetConfig = DEFAULT_BUDGET,
                               threshold: float | None = None) -> str:
@@ -989,6 +1038,10 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     location succeeds."""
     if threshold is None:
         threshold = config.resolve_threshold(tool_name)
+        # Connector batches keep the bridge name, bypassing the normal MCP result budget.
+        if (tool_name == "tool_call" and tool_name not in config.tool_overrides
+                and config.mcp_result_size < len(content) <= threshold < float("inf")):
+            return _spill_connector_batch(content, env, config)
     if threshold == float("inf") or len(content) <= threshold:
         return content
     # The size decision above stays on the raw inline result (that is what cost context); the file

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -294,7 +295,8 @@ class TestMaybePersistToolResult:
             threshold=30_000,
         )
         cmd = env.execute.call_args_list[1][0][0]
-        target = cmd.split("cat > ", 1)[1].split(" <<", 1)[0]
+        # Parse the single redirect destination, including quoted Windows and space-containing paths.
+        target, = shlex.split(cmd.split("cat > ", 1)[1].split(" <<", 1)[0])
 
         from tools.results import STORAGE_DIR
 

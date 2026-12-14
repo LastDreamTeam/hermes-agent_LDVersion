@@ -1320,11 +1320,11 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     max_attempts = _parse_config_int(cfg.get("max_attempts", 3), 3)
     if max_attempts < 1:
         max_attempts = 3
-    # threshold_tokens: absolute cap (lower of ratio threshold and this); clamped to the window at
-    # apply-time. Explicit null is the ratio-only opt-out and stays None.
-    threshold_tokens = cfg.get("threshold_tokens", cfg_get(DEFAULT_CONFIG, "compression", "threshold_tokens"))
-    if threshold_tokens is not None:
-        threshold_tokens = _positive_int(threshold_tokens)
+    from agent.session_source import is_room_member
+    # Leave room for tool results before the 200k long-prompt tier. An explicit cap wins.
+    threshold_tokens = _positive_int(cfg.get("threshold_tokens", cfg_get(DEFAULT_CONFIG, "compression", "threshold_tokens")))
+    if threshold_tokens is None and is_room_member(agent):
+        threshold_tokens = 120_000
     # Non-system head messages to protect (system prompt is always protected); 0 is a
     # legitimate "system prompt + summary + tail".
     protect_first = max(0, int(cfg.get("protect_first_n", 3)))

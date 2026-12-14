@@ -58,6 +58,15 @@ def turn_daybreak_surface() -> Optional[bool]:
     return verdict if isinstance(verdict, bool) else None
 
 
+def is_room_member(agent: Any) -> bool:
+    """Local room turns use bot_room. RoomLink retains the API platform under a target-issued policy."""
+    platform = getattr(agent, "platform", None)
+    if platform != "api_server":
+        return platform == "bot_room"
+    from gateway.hosted_room_execution_policy import current_room_execution_policy
+    return current_room_execution_policy() is not None
+
+
 def is_attended(agent: Any) -> bool:
     """A delegated child answers its parent, not a person, though its copied context still carries
     the parent's source; a library caller (no platform) has no one reading either."""

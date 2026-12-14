@@ -467,13 +467,13 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
     from tools.results import get_max_line_length
-    from tools.results import is_pruned_archive, pageable_archive_text
+    from tools.results import is_pageable_archive, pageable_archive_text
     if hosted_scope() is not None:
         return None  # extraction parses the bytes in host temp files and host tools; the binary guard answers
 
-    # A pruned tool result is archived byte-exact, so JSON output (or any one-line output) is a line the
+    # A byte-exact archive can contain JSON output (or any one-line output) on a single line the
     # per-line cap would cut with no way to continue: page its text, long lines wrapped at the cap.
-    archived = is_pruned_archive(str(_resolved))
+    archived = is_pageable_archive(str(_resolved))
     wrapped, wrap_width = False, 0
     if not (archived or is_extractable_document(str(_resolved))):
         return None

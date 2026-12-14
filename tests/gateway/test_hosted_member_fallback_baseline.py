@@ -47,3 +47,25 @@ def test_switched_room_member_is_not_evicted_as_a_fallback(tmp_path, monkeypatch
     ctx.agent_holder[0] = SimpleNamespace(model='fallback-model', provider='custom')
     runner._run_agent_evict_on_fallback(ctx)
     assert runner._evict_cached_agent.called
+
+
+def test_existing_member_follows_compression_edits_only_during_turns(tmp_path):
+    from gateway import session_policy
+    from gateway.run import GatewayRunner
+
+    frozen = {'model': {'default': 'grok-4.7', 'provider': 'xai-oauth'},
+              'compression': {'threshold_tokens': 240_000}, 'approvals': {'mode': 'manual'}}
+    policy = replace(session_policy.build_policy({'source': 'gui', 'cwd': str(tmp_path)}, frozen),
+                     source='bot_room', platform='bot_room')
+    authority = SimpleNamespace(persistence=SimpleNamespace(scope=profile_scope(home=tmp_path)))
+    snapshot = policy.config(authority, secrets=False)
+    assert snapshot['compression']['threshold_tokens'] == 240_000
+    config_file = tmp_path / 'config.yaml'
+    config_file.write_text(json.dumps({**frozen, 'compression': {'threshold_tokens': 64_000},
+                                       'approvals': {'mode': 'off'}}), encoding='utf-8')
+    with session_policy.profile_read_scope(policy, authority, for_turn=True):
+        live = policy.config(authority, secrets=False)
+        assert live['compression']['threshold_tokens'] == 64_000
+        assert live['approvals'] == snapshot['approvals']
+        assert GatewayRunner._extract_cache_busting_config(live) != GatewayRunner._extract_cache_busting_config(snapshot)
+    assert policy.config(authority, secrets=False) == snapshot

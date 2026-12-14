@@ -283,10 +283,10 @@ class LocalSessionPolicy:
 
     @property
     def followed_sections(self):
-        # The hosted member's stored policy already identifies its owner, including
-        # rooms created before route following. Keep its tool and approval policy frozen.
+        # Include compression in the agent cache signature when a room's owner edits its profile.
+        # Pre-existing rooms have the same owner binding. Tool and approval policy stay frozen.
         if self.source == 'bot_room' and not self.ignore_user_config:
-            return FOLLOW_MODEL_SECTIONS
+            return (*FOLLOW_MODEL_SECTIONS, 'compression')
         if not self.follows_profile:
             return ()
         return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
@@ -299,8 +299,7 @@ class LocalSessionPolicy:
         held = _TURN_PROFILE.get()
         if held is not None and held[0] == self:
             return held[1]
-        # Room creation and history use the stored policy. Only execution
-        # resolves a new model route from the owning profile.
+        # Room creation and history use the stored policy. Only execution follows the profile.
         if self.source == 'bot_room' and not for_turn:
             return None
         return _read_profile_config(authority)

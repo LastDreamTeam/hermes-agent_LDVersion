@@ -52,10 +52,13 @@ def test_render_oauth_callback_page_includes_nous_girl_card_and_themes():
     assert '<span class="brand">Hermes Agent</span>' in html_text
     assert "<span>Nous Research</span>" in html_text
     assert 'class="card status-success"' in html_text
-    # Packaged light + dark Nous Girl artwork embedded via zero-JS <picture>
+    # Both LD portraits are embedded, including when the callback is offline.
     assert "<picture>" in html_text
     assert '(prefers-color-scheme: dark)' in html_text
-    assert "data:image/png;base64," in html_text
+    light, dark = _load_brand_data_uris()
+    assert light and dark and light != dark
+    assert f'<img src="{light}" alt="Hermes Agent LDVersion"' in html_text
+    assert f'<source media="(prefers-color-scheme: dark)" srcset="{dark}">' in html_text
     # Script-free: no inline or external scripts ever emitted
     assert "<script" not in html_text.lower()
 

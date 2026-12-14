@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopUpdateCommit } from '@/global'
 import { I18nProvider } from '@/i18n/context'
@@ -133,4 +133,40 @@ it('shows each updater stage the install has reached, the newest under way', asy
   ])
   expect(rows[1].hasAttribute('data-current')).toBe(true)
   expect(rows[0].hasAttribute('data-current')).toBe(false)
+})
+
+it.each([true, false])('shows the LD changes in Chinese without blocking on GitHub (portal=%s)', async portal => {
+  $shellChoice.set(portal)
+  const updates = [
+    'test(groups): check the history control',
+    'fix(desktop): skip missing session sources and show their status without rebinding (#38)',
+    'fix(search): normalize Windows Git paths and CRLF without translating remote paths (#36)',
+    'fix(onboarding): keep the saved profile model when authorizing OAuth (#7)',
+    'perf(groups): show the newest page before backfilling history and window message rows (#40)',
+    'fix(inbox): show routine deliveries by authorized profile on the selected connection (#39)'
+  ].map((summary, i) => ({ sha: 'abcd012' + i, summary, at: 1, author: 'a' }))
+  const fetch = vi.fn(() => new Promise<Response>(() => {}))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    $updateStatus.set({
+      branch: 'main_ld', behind: updates.length, commits: updates, supported: true, updateAvailable: true,
+      currentSha: 'abcdef1', targetSha: 'abcdef2'
+    })
+    $updateOverlayTarget.set('client')
+    $updateOverlayOpen.set(true)
+    await act(async () => {
+      render(<I18nProvider configClient={null} initialLocale="zh"><UpdatesOverlay /></I18nProvider>)
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    const rows = dialog.getAllByRole('listitem')
+    expect(rows).toHaveLength(5)
+    for (const keyword of ['旧网关', '忽略规则', '默认模型', '例行任务', '最新消息']) {
+      expect(rows.some(row => row.textContent?.includes(keyword))).toBe(true)
+    }
+    expect(dialog.getByRole('link', { name: '查看全部更改' }).getAttribute('href')).toContain('abcdef1...abcdef2')
+    expect(fetch.mock.calls.flat().join(' ')).not.toContain('api.github.com')
+    expect(updates[1].summary).toContain('skip missing session sources')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

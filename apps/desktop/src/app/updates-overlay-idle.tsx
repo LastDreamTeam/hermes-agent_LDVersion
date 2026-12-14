@@ -16,6 +16,7 @@ import type { DesktopUpdateCommit, DesktopUpdateStatus, DesktopVersionInfo } fro
 import { useI18n } from '@/i18n'
 import { buildCommitChangelog, type CommitGroup, formatFullChangelogText } from '@/lib/commit-changelog'
 import { AlertCircle, ExternalLink } from '@/lib/icons'
+import { ldChineseChanges } from '@/lib/ld-update-zh'
 import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/update-copy'
 import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
@@ -31,7 +32,7 @@ function totalItems(groups: readonly CommitGroup[]) {
 }
 
 /** Release notes (stable) or the latest merged PRs (main); undefined while loading. */
-function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boolean) {
+function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boolean, localSummary: boolean) {
   const enabled = Boolean(status?.supported && !status.error && updateAvailable)
   const source = status && enabled ? updateNotesSource(status) : null
   const [items, setItems] = useState<{ for: DesktopUpdateStatus; items: string[] } | null>(null)
@@ -39,7 +40,7 @@ function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boo
   useEffect(() => {
     const notesSource = status && enabled ? updateNotesSource(status) : null
 
-    if (!status || !notesSource) {
+    if (!status || !notesSource || localSummary) {
       return
     }
 
@@ -50,10 +51,11 @@ function useUpdateNotes(status: DesktopUpdateStatus | null, updateAvailable: boo
     return () => {
       live = false
     }
-  }, [enabled, status])
+  }, [enabled, status, localSummary])
 
   return {
-    items: items?.for === status ? items.items : undefined,
+    // An empty array selects the local groups immediately while keeping the compare link.
+    items: localSummary ? [] : items?.for === status ? items.items : undefined,
     kind: source?.kind,
     url: source && status ? updateNotesUrl(source, status) : null
   }
@@ -287,9 +289,10 @@ export function UpdatesOverlayIdleView({
   updateAvailable,
   version
 }: UpdatesOverlayIdleViewProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const u = t.updates
-  const notes = useUpdateNotes(status, updateAvailable)
+  const localized = status?.rollback ? null : ldChineseChanges(locale, status?.branch, commits)
+  const notes = useUpdateNotes(status, updateAvailable, localized !== null)
   const portal = usePortalShell()
 
   if (!status && checking) {
@@ -391,7 +394,7 @@ export function UpdatesOverlayIdleView({
     )
   }
 
-  const groups = buildCommitChangelog(commits, {
+  const groups = buildCommitChangelog(localized ?? commits, {
     labels: {
       new: u.changeLogNew,
       fixed: u.changeLogFixed,

@@ -16,6 +16,14 @@
 
 ---
 
+## 2026.12.14 更新
+
+- [收件箱汇总各智能体的例行任务结果](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/39)，[打开群聊先显示最新消息](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/40)。
+- 重新授权保留默认模型（#7），修复 Windows 文件搜索（#36），旧网关移除后不再反复重连（#38）。
+- [简体中文更新说明](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/41)已覆盖以上变更。点「查看全部更改」可核对原始记录。
+
+维护 `main_ld` 时，请用中文写合并请求标题和面向用户的提交摘要，例如 `fix(inbox): 切换智能体后保留各自的未读状态`。旧版更新弹窗优先使用匹配的合并请求标题，离线时使用提交摘要。发版页的中文正文不会自动替换这两处文字。
+
 ## 2026.12.13 舰队更新
 
 - [发行记录与渠道验收 #35](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/35) 汇总本轮改动。源码安装、桌面引导及 LD 源码压缩包更新默认跟随本仓库 `main_ld`，保留显式指定的其他来源。

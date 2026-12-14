@@ -9,6 +9,7 @@ import { makeOAuthProvider } from '@/test/oauth-provider'
 import {
   $desktopOnboarding,
   closeManualOnboarding,
+  confirmOnboardingModel,
   type OnboardingContext,
   saveOnboardingLocalEndpoint,
   setOnboardingCode,
@@ -31,12 +32,16 @@ const requests: HermesApiRequest[] = []
 let authFlow: 'device_code' | 'pkce'
 // The sign-in long-poll asks at once, so a test that cancels a waiting flow keeps it pending.
 let pollStatus: 'approved' | 'pending'
+let savedModel: { provider: string; model: string } | undefined
+let accountEmail: string | undefined
 let deferStart: (() => Promise<void>) | undefined
 
 beforeEach(() => {
   vi.useFakeTimers()
   authFlow = 'device_code'
   pollStatus = 'approved'
+  savedModel = undefined
+  accountEmail = undefined
   deferStart = undefined
   requests.length = 0
   setApiRequestConnection(owner.connectionId)
@@ -67,11 +72,11 @@ beforeEach(() => {
         }
 
         if (path.includes('/poll/') || path.endsWith('/submit')) {
-          return { ok: true, status: path.endsWith('/submit') ? 'approved' : pollStatus }
+          return { ok: true, status: path.endsWith('/submit') ? 'approved' : pollStatus, account_email: accountEmail }
         }
 
         if (path.startsWith('/api/model/options')) {
-          return { providers: [{ slug: 'openai-codex', models: ['fixture-model'] }] }
+          return { ...savedModel, providers: [{ slug: 'openai-codex', models: ['fixture-model'] }] }
         }
 
         if (path.startsWith('/api/model/recommended-default')) {
@@ -146,6 +151,45 @@ it.each(['device_code', 'pkce'] as const)(
     // still carries the flow's initiating owner below.
     expect(requests.filter(request => request.path === '/api/model/set')).toHaveLength(1)
     expect(requests.some(request => request.path.includes(flow === 'pkce' ? '/submit' : '/poll/'))).toBe(true)
+    expectOwnerRequests()
+  }
+)
+
+it.each(['device_code', 'pkce'] as const)(
+  'keeps the original profile default after %s approval (LD #7)',
+  async flow => {
+    authFlow = flow
+    const ctx = beginContext()
+    const onCompleted = vi.fn()
+    // Recovery can look like first run. The saved pair may be absent from the live catalog.
+    const recovery = flow === 'device_code'
+    savedModel = { provider: recovery ? 'other' : 'openai-codex', model: 'unlisted-model' }
+    if (recovery) {
+      $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: false, manual: false })
+    } else {
+      accountEmail = 'fixture@example.org'
+    }
+
+    await startProviderOAuth({ ...makeOAuthProvider('openai-codex'), flow }, { ...ctx, onCompleted })
+    switchForeground()
+    if (recovery) {
+      await vi.advanceTimersByTimeAsync(3000)
+    } else {
+      setOnboardingCode('fixture-code')
+      await submitOnboardingCode({ ...ctx, onCompleted })
+      // A flow showing the signed-in account may acknowledge the existing choice, never reassign it.
+      expect($desktopOnboarding.get().flow).toMatchObject({
+        currentModel: savedModel.model,
+        signedIn: { email: accountEmail }
+      })
+      await confirmOnboardingModel({ ...ctx, onCompleted })
+    }
+
+    expect(ctx.requestGateway).toHaveBeenCalledWith('setup.runtime_check', { provider: 'openai-codex' })
+    expect(requests.some(request => request.path.startsWith('/api/model/options'))).toBe(true)
+    expect(requests.some(request => request.path.startsWith('/api/model/recommended-default'))).toBe(false)
+    expect(requests.some(request => request.path === '/api/model/set')).toBe(false)
+    expect(onCompleted).toHaveBeenCalledOnce()
     expectOwnerRequests()
   }
 )

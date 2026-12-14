@@ -79,8 +79,8 @@ export type OnboardingFlow =
       currentModel: string
       label: string
       providerSlug: string
-      // The pair came from the config a `saved_model` command (`hermes model`) just wrote: Begin
-      // must not write it back (#161244).
+      // The pair is already saved, either by a model command or before OAuth.
+      // Begin must not write it back (#161244, LD #7).
       savedModel?: boolean
       saving: boolean
       // A Nous sign-in's account and what the free tier's apps did, shown on the screen it happened on.
@@ -410,6 +410,7 @@ interface ModelDefaults {
   providerSlug: string
   defaultModel: string
   label?: string
+  alreadySaved?: boolean
 }
 
 /** The provider/model the config names now, verbatim (a `hermes model` run just saved it), plus the
@@ -438,6 +439,7 @@ async function fetchSavedModel(profile?: ProfileScope): Promise<ModelDefaults | 
 // opportunistic polish, not a hard requirement for onboarding.
 async function fetchProviderDefaultModel(
   preferredSlugs: string[],
+  mode: OnboardingMode,
   profile?: ProfileScope
 ): Promise<ModelDefaults | null> {
   let options
@@ -446,6 +448,15 @@ async function fetchProviderDefaultModel(
     options = await getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false }, profile)
   } catch {
     return null
+  }
+
+  // This scoped read carries the profile's on-disk choice even when the
+  // provider is unavailable. OAuth recovery can look like first run (LD #7).
+  const currentModel = String(options?.model ?? '')
+  if (mode === 'oauth' && currentModel.trim()) {
+    const providerSlug = String(options?.provider ?? '').trim()
+
+    return providerSlug ? { providerSlug, defaultModel: currentModel, alreadySaved: true } : null
   }
 
   const providers = options?.providers ?? []
@@ -468,11 +479,7 @@ async function fetchProviderDefaultModel(
     return null
   }
 
-  // Re-login to the provider already in use (expired OAuth grant): keep the
-  // model the user was on. Swapping in the provider's recommended default
-  // would silently change what they're chatting with.
-  const currentModel = String(options?.model ?? '')
-
+  // A key added for the current provider prefers its existing model.
   if (
     currentModel &&
     String(options?.provider ?? '').toLowerCase() === String(matched.slug).toLowerCase() &&
@@ -520,10 +527,7 @@ async function completeWithModelConfirm(
   providerLabel: string,
   defaultsFrom: DefaultsSource,
   onFail: (reason: null | string) => void,
-  // When true, a failing runtime check no longer blocks progression — the
-  // user is allowed through onboarding regardless. Used by the API-key path,
-  // where we intentionally don't validate the key (it blocked too many users).
-  ignoreRuntimeGate = false,
+  mode: OnboardingMode = 'oauth',
   signedIn?: OnboardingSignedIn
 ) {
   const generation = flowGeneration
@@ -546,7 +550,7 @@ async function completeWithModelConfirm(
   const defaults =
     defaultsFrom === SAVED_MODEL
       ? await fetchSavedModel(ctx.scope)
-      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
+      : await fetchProviderDefaultModel(preferredSlugs, mode, ctx.scope)
 
   if (generation !== flowGeneration) {
     return
@@ -561,7 +565,8 @@ async function completeWithModelConfirm(
   const manual = $desktopOnboarding.get().manual
 
   // A saved model is already the config's own pair: writing it back could only lose detail.
-  if (defaults && !manual && defaultsFrom !== SAVED_MODEL) {
+  const savedModel = defaultsFrom === SAVED_MODEL || defaults?.alreadySaved === true
+  if (defaults && !manual && !savedModel) {
     // First-run only: persist the chosen provider/model before the runtime
     // gate so a stale config provider (e.g. anthropic from a prior failed
     // setup) cannot make setup.runtime_check validate the wrong backend
@@ -600,14 +605,15 @@ async function completeWithModelConfirm(
     return
   }
 
-  if (!runtime.ready && !ignoreRuntimeGate) {
+  // The API-key path intentionally doesn't block on runtime validation.
+  if (!runtime.ready && mode !== 'apikey') {
     onFail(runtime.reason)
 
     return
   }
 
-  if (!defaults) {
-    // Couldn't get a sensible default — proceed without confirm step.
+  if (!defaults || (defaults.alreadySaved && !signedIn)) {
+    // Don't ask to pick a model again. Keep the account/handoff card when applicable.
     notifyReady(providerLabel)
     completeDesktopOnboarding(true)
     ctx.onCompleted?.()
@@ -621,7 +627,7 @@ async function completeWithModelConfirm(
     currentModel: defaults.defaultModel,
     // A saved model names its own provider: the card's provider may be the login it replaced.
     label: defaults.label ?? providerLabel,
-    savedModel: defaultsFrom === SAVED_MODEL,
+    savedModel,
     saving: false,
     signedIn
   })
@@ -1155,7 +1161,7 @@ async function pollSession(
           provider.name,
           [provider.id],
           reason => setFlow({ status: 'error', provider, message: providerResolutionFailure(reason) }),
-          false,
+          'oauth',
           signedInFrom(result)
         )
 
@@ -1236,7 +1242,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
             provider,
             message: providerResolutionFailure(reason)
           }),
-        false,
+        'oauth',
         signedInFrom({ account_email: resp.account_email ?? null })
       )
     } else {
@@ -1386,8 +1392,7 @@ export async function saveOnboardingApiKey(
     // fetchProviderDefaultModel falls back to the first authenticated
     // provider returned by /api/model/options if none match.
     const slugCandidates = [envKey.replace(/_API_KEY$/, '').toLowerCase(), label.toLowerCase()]
-    // ignoreRuntimeGate=true: never block onboarding on the runtime check.
-    await completeWithModelConfirm(ctx, label, slugCandidates, () => undefined, true)
+    await completeWithModelConfirm(ctx, label, slugCandidates, () => undefined, 'apikey')
 
     return { ok: true }
   } catch (error) {

@@ -19,8 +19,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from agent.i18n import t
+from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
+from session_rules.turns import user_originated_turn_view
 
 logger = logging.getLogger(__name__)
 
@@ -243,16 +245,11 @@ def cancel_background_review_for_live_turn(
             )
 
 
-# Aux-model routing: by default ("auto") the fork runs on the MAIN model and replays the full
-# conversation as warm cache reads. When auxiliary.background_review.{provider,model} routes it
-# to a DIFFERENT model the cache is cold anyway, so the fork replays a compact digest instead.
+# Same-model reviews reuse the warm prefix when affordable. A different route always starts cold.
 _REVIEW_MAX_ITERATIONS = 16
-# Aggregate INPUT-token budget for one review fork (checked in conversation_loop's
-# ``_review_input_budget_exhausted``). Request #1 replays the full snapshot as a warm cache read
-# (both compression gates deferred until the first response); compaction then bounds each
-# request, but nothing else caps the SUM across the tool loop. The default leaves 25% of the
-# review model's context window available and never exceeds the historical cloud-scale ceiling.
-# Override via ``auxiliary.background_review.max_input_tokens``; <= 0 disables.
+# The initial replay precedes both compression gates. Bound automatic replay separately
+# from the aggregate max_input_tokens across iterations.
+_AUTO_REVIEW_REPLAY_LIMIT = 120_000
 _REVIEW_MAX_INPUT_TOKENS_CAP = 600_000
 _REVIEW_INPUT_CONTEXT_FRACTION = 0.75
 _REVIEW_MAX_INPUT_TOKENS_FALLBACK = 120_000
@@ -299,6 +296,20 @@ def _review_input_token_budget(
     except (KeyError, TypeError, ValueError):
         return _context_derived_review_input_budget(review_agent)
     return budget if budget > 0 else None
+
+
+def track_automatic_review_request(fork: Any, projected: int) -> None:
+    """Reserve estimates for completed calls that omitted usage, without fabricating billing data.
+
+    A preflight rebuild may run more than once before a provider sees a request. Count the
+    previous estimate only if a call actually completed and reported no new prompt tokens.
+    """
+    previous = getattr(fork, "_review_last_request", None)
+    if previous is not None:
+        calls, prompt_tokens, estimate = previous
+        if fork.session_api_calls > calls and fork.session_prompt_tokens == prompt_tokens:
+            fork._review_unreported_input = getattr(fork, "_review_unreported_input", 0) + estimate
+    fork._review_last_request = (fork.session_api_calls, fork.session_prompt_tokens, projected)
 
 
 def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
@@ -436,6 +447,60 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]
         "follow verbatim below.]\n" + "\n".join(lines)
     )
     return [{"role": "user", "content": digest}] + keep
+
+
+def _review_turn_start(row: dict) -> bool:
+    # Native Anthropic tool replies ride in user rows. The preceding assistant owns them.
+    if not isinstance(row, dict) or row.get("role") != "user":
+        return False
+    content = row.get("content")
+    if isinstance(content, list) and any(
+        isinstance(part, dict) and (part.get("type") == "tool_result" or "tool_use_id" in part)
+        for part in content
+    ):
+        return False
+    return user_originated_turn_view(row) is not None
+
+
+def _review_history(
+    fork: Any, snapshot: list[dict], prompt: str, *, routed: bool, explicit: bool,
+) -> Optional[list[dict]]:
+    """Prefer the warm prefix. On oversize, keep a user-led suffix with complete tool exchanges.
+
+    The fork has no session store. Never summarize a partial tool exchange into a user claim,
+    persist a shortened parent transcript, or buy another completion to do this trimming.
+    """
+    history = _digest_history(snapshot) if routed else snapshot
+    if explicit:
+        return history
+    aggregate = getattr(fork, "_review_input_token_budget", None)
+    limit = _AUTO_REVIEW_REPLAY_LIMIT
+    if type(aggregate) is int and aggregate > 0:
+        limit = min(limit, aggregate)
+    overhead = estimate_request_tokens_rough(
+        [*(getattr(fork, "prefill_messages", None) or []), {"role": "user", "content": prompt}],
+        system_prompt=getattr(fork, "_cached_system_prompt", None) or "", tools=getattr(fork, "tools", None),
+    )
+    available = limit - overhead
+    if estimate_messages_tokens_rough(history) <= available:
+        return history
+    # A routed digest may itself be too large. Never expand it back to original messages.
+    # Its synthetic first row cannot fit here, so the suffix starts on an actual user turn.
+    start = None
+    for index in range(len(history) - 1, -1, -1):
+        available -= estimate_messages_tokens_rough([history[index]])
+        if available < 0:
+            break
+        if _review_turn_start(history[index]):
+            start = index
+    if start is None:
+        logger.info("Automatic review skipped: no full recent turn fits the %d token replay limit", limit)
+        return None
+    logger.info("Automatic review replay trimmed from %d to %d rows (limit %d tokens)",
+                len(history), len(history) - start, limit)
+    # Divergence begins on request one, before the fork's in-memory compressor has fired.
+    fork._review_replay_trimmed = True
+    return history[start:]
 
 
 # Review prompts. AIAgent exposes them as class attributes (``_MEMORY_REVIEW_PROMPT`` etc.) so
@@ -978,7 +1043,7 @@ def _detach_fork_compression(review_agent: Any) -> None:
     fork's transcript — but the compressor's own SessionDB/session_id binding must be severed too,
     or cooldown/streak counters land on the parent's row. Force in-place mode and re-enable
     compression ONLY after the rebind succeeded (fail-closed); gates stay deferred until the first
-    response so request #1 is a warm cache read."""
+    response to allow cache reuse when the initial replay fits."""
     bind = getattr(getattr(review_agent, "context_compressor", None), "bind_session_state", None)
     detached = False
     if callable(bind):
@@ -1151,7 +1216,7 @@ def build_cache_parity_fork(
         inherited_scope = resolve_prompt_cache_scope_safe(agent)
         if inherited_scope:
             review_agent._inherited_cache_scope = inherited_scope
-        # Slot-keyed caches (xAI): once the review's OWN compaction rewrites its transcript, its
+        # Slot-keyed caches (xAI): once trimming or the review's compaction rewrites its transcript, its
         # divergent stream would evict the parent's server slot, so the resolver then derives
         # ``<scope>::review``. /btw never tags: one prefix-extension call cannot diverge.
         if write_origin == "background_review":
@@ -1331,16 +1396,14 @@ def _run_review_fork(
 
         _reset_background_review_read_marks()
     try:
-        if review_run is None or review_run.begin_request(st.review_agent):
-            # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
-            st.review_agent.run_conversation(
-                user_message=(
-                    prompt + "\n\nYou can only call " + memory_phrase_prompt +
-                    "management tools. Other tools will be denied "
-                    "at runtime — do not attempt them." + prompt_extra
-                ),
-                conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
-            )
+        request = (
+            prompt + "\n\nYou can only call " + memory_phrase_prompt +
+            "management tools. Other tools will be denied "
+            "at runtime — do not attempt them." + prompt_extra
+        )
+        history = _review_history(st.review_agent, messages_snapshot, request, routed=_routed, explicit=explicit)
+        if history is not None and (review_run is None or review_run.begin_request(st.review_agent)):
+            st.review_agent.run_conversation(user_message=request, conversation_history=history)
     finally:
         clear_thread_tool_whitelist()
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters

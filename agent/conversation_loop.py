@@ -124,16 +124,21 @@ def _midturn_request_pressure_tokens(
     return approx_tokens + (_estimate_tools_tokens_rough(agent.tools) if agent.tools else 0)
 
 
-def _review_input_budget_exhausted(agent: Any) -> bool:
-    """True when a detached review fork has replayed its aggregate input budget.
+def _review_input_tokens_used(agent: Any) -> int:
+    """Automatic learning counts cache reads and writes once. Keep attended and plugin budgets unchanged."""
+    cold = getattr(agent, "session_input_tokens", 0)
+    if getattr(agent, "_review_attended", None) is False:
+        return agent.session_prompt_tokens + getattr(agent, "_review_unreported_input", 0)
+    return cold
 
-    Only forks with an explicit ``_review_input_token_budget`` are gated (#93057). Fires
-    at the top of the NEXT iteration, so the budget-crossing request completes first."""
+
+def _review_input_budget_exhausted(agent: Any, projected: int = 0) -> bool:
+    """Check committed input and optionally a pending request. An exact fit may still be sent."""
     budget = getattr(agent, "_review_input_token_budget", None)
     if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
         return False
-    used = getattr(agent, "session_input_tokens", 0)
-    return isinstance(used, int) and not isinstance(used, bool) and used >= budget
+    used = _review_input_tokens_used(agent)
+    return type(used) is int and (used >= budget or used + projected > budget)
 
 
 def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) -> bool:

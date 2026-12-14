@@ -10,6 +10,7 @@ import logging
 from contextlib import suppress
 from typing import Any
 
+from agent.background_review import _AUTO_REVIEW_REPLAY_LIMIT, track_automatic_review_request
 from agent.message_metadata import append_message
 from agent.turn_context import _compression_warrants_another_preflight_pass
 from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
@@ -29,7 +30,7 @@ def run_preflight_gate(
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
     preflight never compares against a stale figure."""
-    from agent.conversation_loop import _ollama_context_limit_error
+    from agent.conversation_loop import _ollama_context_limit_error, _review_input_budget_exhausted
 
     v = PreflightGateVerdict(
         action="fallthrough", pending_moa_prepared_request=pending_moa_prepared_request,
@@ -42,6 +43,21 @@ def run_preflight_gate(
         _provider_overflow_recovery_pending=_provider_overflow_recovery_pending,
         _last_preflight_pressure=None,
     )
+
+    # Include request-only overhead (e.g. the routed system prompt) before spending any
+    # further tokens on preflight compression or another automatic learning call.
+    if getattr(agent, "_review_attended", None) is False:
+        track_automatic_review_request(agent, request_pressure_tokens)
+        replay_too_large = api_call_count == 1 and request_pressure_tokens > _AUTO_REVIEW_REPLAY_LIMIT
+        if replay_too_large or _review_input_budget_exhausted(agent, request_pressure_tokens):
+            logger.info("Automatic review stopped before call %d (~%d input tokens exceed remaining budget)",
+                        api_call_count, request_pressure_tokens)
+            v._turn_exit_reason = "review_input_budget_exhausted"
+            v.api_call_count -= 1
+            agent._api_call_count = v.api_call_count
+            agent.iteration_budget.refund()
+            v.action = "break"
+            return v
 
     _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
     if _runtime_context_error:

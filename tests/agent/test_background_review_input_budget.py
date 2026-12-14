@@ -187,6 +187,63 @@ def test_no_budget_attribute_leaves_tool_loop_unbounded():
     assert result["final_response"] == "done"
 
 
+def test_review_charges_cached_prompt_once_and_does_not_send_a_warm_third_call():
+    agent = _make_loop_agent()
+    agent._review_attended = False
+    agent._review_input_token_budget = 101_000
+    replies = [_tool_response(50_000) for _ in range(2)]
+    for reply in replies:
+        reply.usage.prompt_tokens_details = SimpleNamespace(cached_tokens=40_000, cache_write_tokens=9_000)
+    result = _run_with_responses(agent, [*replies, _final_response()])
+    assert agent.client.chat.completions.create.call_count == 2
+    assert agent.session_prompt_tokens == 100_000
+    assert agent.session_input_tokens == 2_000
+    assert not result["completed"]
+
+
+def test_automatic_review_checks_projected_request_against_remaining_input():
+    agent = _make_loop_agent()
+    agent._review_attended = False
+    agent._review_input_token_budget = 90_000
+    result = _run_with_responses(agent, [_tool_response(89_999), _final_response()])
+    assert agent.client.chat.completions.create.call_count == 1
+    assert agent.iteration_budget.used == 1
+    assert not result["completed"]
+
+
+def test_automatic_review_rechecks_first_assembled_request_before_provider():
+    agent = _make_loop_agent()
+    agent._review_attended = False
+    agent._review_input_token_budget = 600_000
+    agent._cached_system_prompt = "x" * 600_000
+    _run_with_responses(agent, [_final_response()])
+    agent.client.chat.completions.create.assert_not_called()
+    assert agent.iteration_budget.used == 0
+
+
+def test_automatic_review_budgets_usage_less_calls_without_inventing_billable_tokens():
+    agent = _make_loop_agent()
+    agent._review_attended = False
+    agent._review_input_token_budget = 10_000
+    reply = _tool_response(0)
+    reply.usage = None
+    with patch("agent.conversation_loop._midturn_request_pressure_tokens", return_value=8_000):
+        _run_with_responses(agent, [reply, _final_response()])
+    assert agent.client.chat.completions.create.call_count == 1
+    assert agent.session_prompt_tokens == agent.session_input_tokens == 0
+
+
+def test_manual_review_keeps_prior_cache_and_projection_policy():
+    agent = _make_loop_agent()
+    agent._review_attended = True
+    agent._review_input_token_budget = 40_000
+    reply = _tool_response(50_000)
+    reply.usage.prompt_tokens_details = SimpleNamespace(cached_tokens=40_000)
+    result = _run_with_responses(agent, [reply, _final_response()])
+    assert agent.client.chat.completions.create.call_count == 2
+    assert result["completed"]
+
+
 def test_review_input_budget_exhausted_predicate_edge_cases():
     """The gate only arms for a positive int budget and a real token count."""
     from agent.conversation_loop import _review_input_budget_exhausted

@@ -8,10 +8,13 @@ Covers the two behaviors this change adds:
 
 Pure-function / config-driven; no live model calls.
 """
+from copy import deepcopy
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 from agent import background_review as br
+from agent.prompt_cache_scope import resolve_prompt_cache_scope
 
 
 def _msg(role, content, tool_calls=None):
@@ -145,6 +148,60 @@ def test_digest_does_not_open_tail_on_a_tool_message():
     assert out[1]["role"] != "tool"
 
 
+def _capture_review(snapshot, *, explicit=False, budget=375_000, routed=False, tools=None):
+    calls = []
+    fork = SimpleNamespace(
+        _memory_enabled=True, _user_profile_enabled=False, _session_messages=[],
+        provider="nous", model="x-ai/grok-4.7", _inherited_cache_scope="room",
+        _prompt_cache_fork_tag="review", _review_input_token_budget=budget,
+        _cached_system_prompt="stable", tools=tools or [],
+        run_conversation=lambda **kw: calls.append((kw["conversation_history"], resolve_prompt_cache_scope(fork))),
+    )
+    with patch.object(br, "build_cache_parity_fork", return_value=(fork, {}, routed)):
+        br._run_review_fork(SimpleNamespace(), snapshot, "review", {}, None, br._ReviewForkState(), explicit=explicit)
+    return calls
+
+
+def test_oversized_automatic_review_keeps_recent_complete_turn_and_its_own_grok_slot():
+    """The private replay must keep tool pairs and leave both the parent transcript and /refine untouched."""
+    recent = [
+        _msg("user", "recent correction"),
+        _msg("assistant", "", [{"id": "c", "function": {"name": "lookup", "arguments": "{}"}}]),
+        {"role": "tool", "tool_call_id": "c", "content": "result"},
+        _msg("assistant", "corrected"),
+    ]
+    snapshot = [_msg("user", "old"), _msg("assistant", "x" * 600_000), *recent]
+    before = deepcopy(snapshot)
+    assert _capture_review(snapshot) == [(recent, "room::review")]
+    assert snapshot == before
+    assert _capture_review(snapshot, explicit=True) == [(before, "room")]
+    assert _capture_review(recent) == [(recent, "room")]
+
+
+def test_automatic_review_skips_when_no_complete_turn_fits_profile_budget():
+    """A provider-encoded tool result must never become a stand-alone user turn."""
+    snapshot = [
+        _msg("user", "x" * 20_000),
+        _msg("assistant", [{"type": "tool_use", "id": "c", "name": "read", "input": {}}]),
+        _msg("user", [{"type": "tool_result", "tool_use_id": "c", "content": "ok"}]),
+        {"role": "user", "content": "internal reminder", "display_kind": "hidden"},
+        _msg("assistant", "done"),
+    ]
+    assert _capture_review(snapshot, budget=2_000) == []
+    assert _capture_review(snapshot, budget=None) == [(snapshot, "room")]
+
+
+def test_automatic_review_counts_schema_cost_even_if_transcript_is_short():
+    tools = [{"type": "function", "function": {"name": "lookup", "description": "x" * 20_000}}]
+    assert _capture_review([_msg("user", "short")], budget=2_000, tools=tools) == []
+
+
+def test_oversized_routed_review_never_expands_the_digest_into_older_raw_messages():
+    older = [_msg("user", "private " + "x" * 300) for _ in range(120)]
+    recent = [_msg("user", "recent"), _msg("assistant", "noted")] * 12
+    calls = _capture_review(older + recent, routed=True, budget=2_000)
+    assert len(calls) == 1
+    assert calls[0][0] == recent
 
 
 # ---------------------------------------------------------------------------

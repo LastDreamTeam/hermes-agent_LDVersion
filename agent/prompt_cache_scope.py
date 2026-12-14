@@ -267,13 +267,16 @@ def is_fork_cache_scope(scope: Any) -> bool:
 
 
 def _apply_fork_tag(agent: Any, scope: str) -> str:
-    """``<scope>::<tag>`` for a tagged fork on a slot-keyed route, once the fork's OWN compaction
-    committed: before it the fork extends the parent's prefix (warm read, #109964); after it the
-    rewritten stream would evict the parent's xAI slot. Read per call, so fallbacks re-evaluate."""
+    """Derive ``<scope>::<tag>`` on slot-keyed routes after prefix trimming or compaction.
+    Keep the warm prefix (#109964) until the rewritten stream would evict the parent's xAI
+    slot. Read per call so fallbacks re-evaluate."""
     tag = getattr(agent, "_prompt_cache_fork_tag", None)
     if not scope or not isinstance(tag, str) or not tag:
         return scope
-    if getattr(getattr(agent, "context_compressor", None), "compression_count", 0) < 1:
+    # A bounded automatic review may already have dropped a prefix on request one.
+    if not getattr(agent, "_review_replay_trimmed", False) and getattr(
+        getattr(agent, "context_compressor", None), "compression_count", 0
+    ) < 1:
         return scope
     if not is_slot_keyed_cache_route(
         getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", ""),

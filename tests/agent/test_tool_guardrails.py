@@ -13,6 +13,42 @@ from agent.tool_guardrails import (
 )
 
 
+def test_cron_desktop_approval_stops_despite_diagnostics_and_different_actions():
+    guard = ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping({}, platform="cron"))
+    denied = json.dumps({"error": "blocked", "error_code": "cron_desktop_approval_required"})
+    first = guard.after_call("computer_use", {"action": "key"}, denied)
+    assert first.action == "warn"
+    assert not guard.after_call("terminal", {}, '{"exit_code": 0}').should_halt
+    second = guard.after_call("computer_use", {"action": "focus_app"}, denied)
+    assert second.should_halt and second.code == "cron_desktop_approval_required"
+    assert second.count == 2 and guard.halt_decision is second
+    assert not guard.before_call("terminal", {"command": "echo queued"}).allows_execution
+    guard.reset_for_turn()
+    assert guard.before_call("terminal", {"command": "echo next"}).allows_execution
+    assert guard.after_call("computer_use", {"action": "key"}, denied).count == 1
+
+
+def test_silent_cron_desktop_stop_is_independent_of_generic_failure_thresholds():
+    guard = ToolCallGuardrailController(ToolCallGuardrailConfig.from_mapping({
+        "warnings_enabled": False, "hard_stop_after": {"same_tool_failure": 1, "exact_failure": 1},
+    }, platform="cron"))
+    denied = json.dumps({"error": "blocked", "error_code": "cron_desktop_approval_required"})
+    assert guard.after_call("computer_use", {}, denied).action == "allow"
+    assert guard.before_call("computer_use", {}).allows_execution
+    second = guard.after_call("computer_use", {}, denied)
+    assert second.should_halt and second.code == "cron_desktop_approval_required"
+
+
+def test_desktop_stop_requires_explicit_denial_from_computer_use_and_hard_stop():
+    denied = json.dumps({"error": "blocked", "error_code": "cron_desktop_approval_required"})
+    guard = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    disabled = ToolCallGuardrailController()
+    for action in ("key", "focus_app"):
+        assert not guard.after_call("other", {"action": action}, denied).should_halt
+        assert not guard.after_call("computer_use", {"action": action}, json.dumps({"error": denied})).should_halt
+        assert not disabled.after_call("computer_use", {"action": action}, denied).should_halt
+
+
 def test_tool_call_signature_hashes_canonical_nested_unicode_args_without_exposing_raw_args():
     args_a = {
         "z": [{"β": "☤", "a": 1}],

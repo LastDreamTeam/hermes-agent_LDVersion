@@ -81,6 +81,19 @@ def test_no_callback_refuses_unless_yolo(_nobody_to_ask, monkeypatch):
     assert [name for name, _ in backend.calls] == ["click"], result
 
 
+def test_cron_denial_is_distinguishable_without_matching_english_text(_nobody_to_ask, monkeypatch):
+    from approval import gate
+    from tools.computer_use import tool
+
+    monkeypatch.setattr(gate, "_run_approval_gate", lambda **kwargs: {"approved": False, "message": "denied"})
+    monkeypatch.delenv("HERMES_CRON_SESSION", raising=False)
+    assert "error_code" not in json.loads(tool._request_approval("key", {}))
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    assert json.loads(tool._request_approval("key", {}))["error_code"] == "cron_desktop_approval_required"
+    monkeypatch.setattr(gate, "_run_approval_gate", lambda **kwargs: {"approved": True})
+    assert tool._request_approval("key", {}) is None
+
+
 def test_always_grant_lands_in_the_shared_store(monkeypatch):
     """One grant store: an "always" answered through computer_use is what ``approval.gate.is_approved`` reports
     for the same session and ``cua:<action>:<mode>`` key, and the next call is served from that store."""

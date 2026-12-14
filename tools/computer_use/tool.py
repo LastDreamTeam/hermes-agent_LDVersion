@@ -399,7 +399,12 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     )
     if result.get("approved"):
         return None
-    return json.dumps({"error": result.get("message") or "denied by user", "action": action})
+    from approval.context import _is_cron_approval_context
+
+    denial = {"error": result.get("message") or "denied by user", "action": action}
+    if _is_cron_approval_context():
+        denial["error_code"] = "cron_desktop_approval_required"
+    return json.dumps(denial)
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""

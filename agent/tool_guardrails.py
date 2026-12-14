@@ -358,6 +358,7 @@ class ToolCallGuardrailController:
         self._successful_streak_result = ""
         self._successful_streak_count = 0
         self._halt_decision: ToolGuardrailDecision | None = None
+        self._desktop_approval_blocks = 0
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
         # result resets it, so re-reads after edits and varied polling are never flagged.
         # Identical-call loop-breaker state (agent.stall_guards): tracks the CONSECUTIVE streak of identical
@@ -393,6 +394,9 @@ class ToolCallGuardrailController:
         return decision
 
     def before_call(self, tool_name: str, args: Mapping[str, Any] | None) -> ToolGuardrailDecision:
+        # A serial batch may still have pending calls before the round-level halt runs.
+        if self._halt_decision is not None and self._halt_decision.code == "cron_desktop_approval_required":
+            return self._halt_decision
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
@@ -438,6 +442,21 @@ class ToolCallGuardrailController:
         if failed:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
+            # A successful diagnostic cannot grant a scheduled job permission to drive
+            # the desktop. Count only structured denials, never screenshot or page text.
+            if tool_name == "computer_use" and self.config.hard_stop_enabled:
+                denial = safe_json_loads(result or "")
+                if isinstance(denial, dict) and denial.get("error_code") == "cron_desktop_approval_required":
+                    self._desktop_approval_blocks += 1
+                    if warnings or self._desktop_approval_blocks >= 2:
+                        return self._decide(
+                            "halt" if self._desktop_approval_blocks >= 2 else "warn",
+                            "cron_desktop_approval_required", tool_name, self._desktop_approval_blocks, signature,
+                            message="This scheduled run cannot obtain desktop approval. Stop desktop attempts. "
+                                    "Do not bypass approval with scripts. Report completed steps and the blocked check.",
+                        )
+                    return ToolGuardrailDecision(tool_name=tool_name, count=self._desktop_approval_blocks,
+                                                 signature=signature)
             # An identical failing call is only a REPLAY if nothing landed in between;
             # a mutation since the last identical failure restarts the exact-args streak.
             if self._progress_since_failure.pop(signature, False):

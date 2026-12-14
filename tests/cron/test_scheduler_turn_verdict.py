@@ -13,6 +13,15 @@ _TERMINAL_GUARD = json.dumps({"output": "", "exit_code": 1, "status": "blocked",
                               "error": "Blocked: skill 'x' is locked"})
 
 
+def test_partial_run_halted_by_desktop_approval_is_not_success():
+    result = {"completed": True, "final_response": "done", "guardrail": {
+        "action": "halt", "code": "cron_desktop_approval_required"}}
+    with pytest.raises(RuntimeError, match="approval"):
+        s._final_response_from_result(result, "id", "test", MagicMock())
+    result["guardrail"]["action"] = "warn"
+    assert s._final_response_from_result(result, "id", "test", MagicMock()) == "done"
+
+
 def _tally(*outcomes):
     """Run each (name, blocked, dispatched, result) through the real middleware tally."""
     from agent import turn_tool_tally

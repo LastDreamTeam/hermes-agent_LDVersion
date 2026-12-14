@@ -18,6 +18,16 @@
 
 ## 2026.12.14 更新
 
+### LD 第三版
+
+- [群聊压缩与超长工具回包 #43](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/43) 适用于已有群聊与 RoomLink。默认按 12 万输入 token 和模型比例阈值中较小的值触发压缩。连接器大批返回支持分页读取。原始群消息仍可查阅。
+- [自动复盘 #44](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/44) 保留技能和记忆学习，控制首次重放长度和累计输入。[计费估算 #46](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/46) 处理 Nous Grok 4.7 的 20 万输入分档。预估以供应商账单为准。
+- [例行任务 #45](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/45) 在默认保护开启时，同一轮两次因无人审批而被拒绝使用本机桌面会停止。重新执行前先核对已完成的写入。
+- [更新状态 #47](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/47) 按更新编号匹配后台进度和结果。内置看板缺省开启，保留用户选择。简体中文入口统一为「插件市场」。
+- [发布记录 #50](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/50) 列出官方同步点与包校验信息。`main` 与同步时的官方主线提交完全一致，LD 补丁只进入 `main_ld`。
+
+### 前两版
+
 - [收件箱汇总各智能体的例行任务结果](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/39)，[打开群聊先显示最新消息](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/40)。
 - 重新授权保留默认模型（#7），修复 Windows 文件搜索（#36），旧网关移除后不再反复重连（#38）。
 - [简体中文更新说明](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/41)已覆盖以上变更。点「查看全部更改」可核对原始记录。

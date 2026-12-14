@@ -204,7 +204,9 @@ hermes sessions list    # 浏览过去的会话
 
 后台审查与主会话使用同一模型时，**始终继承主会话的推理强度**。`auxiliary.background_review.reasoning_effort` 不会覆盖该设置；`auto` 路由和显式指定主会话的 provider/model 都遵循此规则。
 
-分支创建时，推理设置、系统 prompt、完整会话快照和工具定义保持与主会话逐字节一致，以复用 prompt 缓存前缀。只改变审查的推理强度会破坏这种一致性。没有用于同模型审查的独立推理强度开关。
+推理设置、系统 prompt 和工具定义保持与主会话一致。历史在预算内时，审查分支可复用主会话的缓存前缀。
+
+LD 自动审查首包按约 120,000 个输入 token 估算。如果 `auxiliary.background_review.max_input_tokens` 设置了更低的正数预算，取较低值。历史过长时只保留最近的完整轮次，连最近一轮也放不下就跳过。这个过程不会改写主会话。后续请求按累计预算检查，缓存读写也计入，供应商缺报用量时用预估值控制下一次请求。预估值不会写入实付账单。手动 `/refine` 不受这项自动首包限制。
 
 若要减少审查工作而不改变主会话的推理强度，可以调整 `memory.nudge_interval` / `skills.creation_nudge_interval`，通过 `auxiliary.background_review.enabled: false` 禁用自动审查，或将审查路由到其他模型。其他模型使用会话摘要，不共享主会话的预热缓存前缀；其任务推理强度的独立问题见 [#94825](https://github.com/NousResearch/hermes-agent/issues/94825)。频率和路由控制并不会分离同模型审查的推理强度。
 

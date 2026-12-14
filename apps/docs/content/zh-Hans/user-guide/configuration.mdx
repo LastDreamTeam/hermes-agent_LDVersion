@@ -559,6 +559,8 @@ tool_output:
 - **`max_lines`** —— 单次 `read_file` 调用的 `limit` 参数上限。超过此值的请求将被截断，以防单次读取淹没上下文窗口。默认 `2000`。
 - **`max_line_length`** —— `read_file` 发出行号视图时应用的每行上限。超过此长度的行将被截断为此字符数，后跟 `... [truncated]`。默认 `2000`。
 
+**LD 连接器批量返回**也使用 `tool_budget.mcp_result_size_chars`，默认 50,000 个字符。通过 `tool_call` 只调用一个连接器也适用。在该值与普通工具上限之间，Hermes 将完整 JSON 写入 `cache/spillover/` 并核验，给模型保留预览、各项错误和文件路径。用 `read_file` 的 `offset` 和 `limit` 可以分页读到末尾。无法可靠归档或错误详情超出预览预算时保留原文。普通工具上限仍然有效。
+
 对于具有大上下文窗口且每次调用可以承受更多原始输出的模型，请调高限制。对于小上下文模型，请降低以保持工具结果紧凑：
 
 ```yaml
@@ -620,6 +622,7 @@ Hermes 自动压缩长对话以保持在模型的上下文窗口内。压缩摘�
 compression:
   enabled: true                                     # 开启/关闭压缩
   threshold: 0.50                                   # 在上下文限制的此百分比时压缩
+  threshold_tokens: null                            # 绝对触发阈值，与比例阈值取较小值
   target_ratio: 0.20                                # 保留为最近尾部的阈值分数
   tail_mode: legacy                                 # 尾部保留策略："legacy"（0.20×窗口的逐字尾部）或 "lean"（截取 2.5% 窗口、10K-25K 上下限的精简尾部，摘要中附带分块摘录、锚点索引与 session_search 恢复指引 — 压缩后保留 token 约减少 3 倍）
   protect_last_n: 20                                # 保持未压缩的最少最近消息数
@@ -634,6 +637,8 @@ auxiliary:
     provider: "auto"                                # Provider："auto"、"openrouter"、"nous"、"codex"、"main" 等
     base_url: null                                  # 自定义 OpenAI 兼容端点（覆盖 provider）
 ```
+
+**LD 群聊**的内置压缩器在 `compression.threshold_tokens` 省略或为 `null` 时，默认按 120,000 个输入 token 和模型比例阈值中的较小值触发。此规则适用于本地群成员和通过 RoomLink 接入的群成员。已有群聊也会在下一轮读取成员所属配置中的正整数阈值或 `compression.enabled: false`。切换备用模型后仍按同一规则计算。摘要本身会消耗 token，一次很大的工具返回或摘要失败仍可能让实际输入超过触发阈值。
 
 :::info[旧版配置迁移]
 带有 `compression.summary_model`、`compression.summary_provider` 和 `compression.summary_base_url` 的旧版配置在首次加载时自动迁移到 `auxiliary.compression.*`（配置版本 17）。无需手动操作。
@@ -878,7 +883,7 @@ Hermes 中的每个模型槽位 —— 辅助任务、压缩、回退 —— 使
 
 如果端点直接拒绝推理字段（例如 OpenAI 兼容中继后面的纯聊天模型返回 `400 Unrecognized request argument supplied: reasoning_effort`），辅助调用会去掉所有推理字段重试一次，因此该任务（例如会话标题）仍会以端点的默认行为完成。
 
-**后台审查有所不同：** 与主会话使用同一模型的审查分支始终继承主会话的推理强度；`auxiliary.background_review.reasoning_effort` 在这条路径上不会生效，即使显式指定了主会话的 provider/model 也一样。推理设置、系统 prompt、完整会话快照和工具定义保持逐字节一致，以复用 prompt 缓存前缀。没有用于同模型审查的独立推理强度开关。详见[同模型审查的推理强度](./features/memory.md#same-model-review-reasoning)。路由到其他模型时的独立问题见 [#94825](https://github.com/NousResearch/hermes-agent/issues/94825)。
+**后台审查**与主会话使用同一模型时，始终继承主会话的推理强度。即使显式指定了主会话的 provider/model，`auxiliary.background_review.reasoning_effort` 也不会独立生效。自动审查首包放得下时复用完整前缀，超出预算时只保留最近的完整轮次。详见[同模型审查的推理强度](./features/memory.md#same-model-review-reasoning)。路由到其他模型时的独立问题见 [#94825](https://github.com/NousResearch/hermes-agent/issues/94825)。
 
 ### 完整辅助配置参考
 

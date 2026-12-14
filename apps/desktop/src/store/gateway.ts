@@ -22,6 +22,7 @@ import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-f
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
+import { isRemovedConnection } from '@/store/connection-registry-state'
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
@@ -485,6 +486,8 @@ function activateSharedPrimary(
 }
 
 async function openSecondary(entry: Secondary, wake = false): Promise<void> {
+  // A retained route may have lost its source while it was backing off.
+  assertRegisteredSource(entry.connectionId)
   const desktop = window.hermesDesktop
 
   const reauthError = g.reauthFailures.get(entry.scope)?.error
@@ -1030,6 +1033,7 @@ export async function requestGatewayForAgent<T>(
   { spawnPriority = 'background' }: { spawnPriority?: SpawnPriority } = {}
 ): Promise<T> {
   const key = normKey(profile)
+  assertRegisteredSource(connectionId)
   const scope = registryBackendScopeKey(connectionId, key)
 
   if (scope === key) {
@@ -1259,6 +1263,7 @@ export async function retainGatewayForAgent(
   profile: string,
   { spawnPriority = 'background', userTurn = false }: { spawnPriority?: SpawnPriority; userTurn?: boolean } = {}
 ): Promise<() => void> {
+  assertRegisteredSource(connectionId)
   const key = normKey(profile)
   const scope = registryBackendScopeKey(connectionId, key)
 
@@ -1488,7 +1493,13 @@ export async function openGatewayForProfile(
   await gatewayForProfile(profile, false, spawnPriority)
 }
 
-// Null agents use legacy routing; explicit `local` agents need the registry getConnectionFor bridge.
+// Repeated warmups and session reads can recreate an already evicted socket. Reject the
+// missing owner before allocating it, never routing by the bare profile on another host.
+function assertRegisteredSource(connectionId: null | string): void {
+  if (isRemovedConnection(connectionId)) {
+    throw new Error(`No connection with id "${connectionId}".`)
+  }
+}
 
 // Pending picks lease against pruning (#89622); pre-warms do not. The keeper
 // joins the automatic retry ladder without rearming parked entries or resetting backoff.
@@ -1501,6 +1512,7 @@ export async function openGatewayForAgent(
     spawnPriority = 'background'
   }: { activationLease?: boolean; automaticReconnect?: boolean; spawnPriority?: SpawnPriority } = {}
 ): Promise<void> {
+  assertRegisteredSource(connectionId)
   const scope = registryBackendScopeKey(connectionId, profile)
 
   if (scope === normKey(profile) || isPrimaryRegistryRoute(connectionId, profile)) {
@@ -1565,6 +1577,10 @@ export async function ensureGatewayForAgent(
   profile: string,
   { signal, wake = true }: { signal?: AbortSignal; wake?: boolean } = {}
 ): Promise<boolean> {
+  if (isRemovedConnection(connectionId)) {
+    return false
+  }
+
   const scope = registryBackendScopeKey(connectionId, profile)
 
   if (scope === normKey(profile) || isPrimaryRegistryRoute(connectionId, profile)) {

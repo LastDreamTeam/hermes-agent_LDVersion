@@ -13,6 +13,7 @@ import type * as ChatRuntime from '@/lib/chat-runtime'
 import { SESSION_ROW_AREAS, type SessionRowSlotProps } from '@/lib/session-row-slots'
 import type * as Time from '@/lib/time'
 import type * as ComposerStatusStore from '@/store/composer-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $sidebarRowMeta } from '@/store/layout'
 import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
 import type * as SessionStore from '@/store/session'
@@ -28,6 +29,7 @@ afterEach(cleanup)
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
+      rightSidebar: { terminalGatewayRemoved: 'Removed gateway' },
       sidebar: {
         messageCount: (count: number) => `${count} messages`,
         toolCallCount: (count: number) => `${count} tool calls`,
@@ -165,6 +167,23 @@ function makeSession(overrides: Partial<SessionInfo> & { title: string }): Sessi
 }
 
 const noop = vi.fn()
+
+it('labels a stored chat only after its source is known to be absent, without changing its title', () => {
+  const original = $connectionsRegistry.get()
+  const registry = { primary: 'office', secureTokenStorage: true, version: 1 }
+  try {
+    $connectionsRegistry.set(null)
+    renderRow(makeSession({ connection_id: 'old', title: 'Notes' }))
+    expect(screen.queryByText(/Removed gateway/)).toBeNull()
+    const row = (id: string) => ({ id, kind: 'remote' as const, label: id, tokenPreview: null, tokenSet: true })
+    act(() => $connectionsRegistry.set({ ...registry, connections: [row('office')] }))
+    expect(screen.getByText(/Removed gateway.*Notes/)).toBeTruthy()
+    act(() => $connectionsRegistry.set({ ...registry, connections: [row('office'), row('old')] }))
+    expect(screen.getByText('Notes')).toBeTruthy()
+  } finally {
+    act(() => $connectionsRegistry.set(original))
+  }
+})
 
 const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
   render(

@@ -6,6 +6,16 @@ import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global
  * published a registry, profile names are source-local and are not owners. */
 export const $connectionsRegistry = atom<DesktopConnectionsRegistry | null>(null)
 
+/** A cached chat outlives its machine. A pending first registry read proves nothing. */
+export function isRemovedConnection(
+  connectionId: null | string | undefined,
+  registry: DesktopConnectionsRegistry | null = $connectionsRegistry.get()
+): boolean {
+  const id = connectionId?.trim()
+
+  return Boolean(id && registry && !registry.connections.some(row => row.id === id))
+}
+
 export function registryConnectionKind(connectionId: string): DesktopConnectionKind | undefined {
   return $connectionsRegistry.get()?.connections.find(entry => entry.id === connectionId)?.kind
 }

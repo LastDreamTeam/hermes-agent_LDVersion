@@ -26,6 +26,7 @@ import { handoffOriginSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { $connectionsRegistry, isRemovedConnection } from '@/store/connection-registry-state'
 import { $sidebarRowMeta } from '@/store/layout'
 import { normalizeProfileKey } from '@/store/profile'
 import { $projects } from '@/store/projects'
@@ -152,7 +153,8 @@ function SidebarSessionRowImpl({
   const { t } = useI18n()
   const r = t.sidebar.row
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
-  const title = sessionTitle(session)
+  const removed = useStoreSelector($connectionsRegistry, registry => isRemovedConnection(session.connection_id, registry))
+  const title = removed ? `${t.rightSidebar.terminalGatewayRemoved} · ${sessionTitle(session)}` : sessionTitle(session)
   const density = useStore($sessionListDensity)
 
   const details = sessionRowDetails(session, {
@@ -425,7 +427,7 @@ function SidebarSessionRowImpl({
         }}
         // Cross-profile hover pre-warms that backend; the dwell starts on a real
         // pointermove, not on enter — see useProfilePrewarm (#100548).
-        onPointerEnter={startPrewarm}
+        onPointerEnter={removed ? undefined : startPrewarm}
         onPointerLeave={cancelPrewarm}
         onPointerMove={notePointerMove}
         ref={ref}

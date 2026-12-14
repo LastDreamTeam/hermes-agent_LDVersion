@@ -19,7 +19,7 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
-import { registryConnectionKind } from '@/store/connection-registry-state'
+import { isRemovedConnection, registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
 import {
   $freshSessionServed,
@@ -878,7 +878,7 @@ export async function ensureGatewayProfile(
 async function resolveConnectionForAgent(connectionId: string, profile: string): Promise<HermesConnection | null> {
   const getConnectionFor = window.hermesDesktop?.getConnectionFor
 
-  if (!getConnectionFor) {
+  if (!getConnectionFor || isRemovedConnection(connectionId)) {
     return null
   }
 

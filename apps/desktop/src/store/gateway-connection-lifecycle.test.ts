@@ -2,6 +2,8 @@
 import { JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+
 // Connection lifecycle for registry-scoped secondary gateways:
 //
 //  1. Removing a connection must dispose its secondaries — remote/cloud
@@ -572,6 +574,38 @@ describe('reconnectSecondaryGateways', () => {
 })
 
 describe('reconnect fail-stop on a removed connection', () => {
+  it('does not redial cached session owners missing from a loaded registry and accepts their return', async () => {
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
+      descriptorFor(connectionId, profile)
+    )
+    const registry = (...ids: string[]) => ({
+      connections: ids.map(id => ({ id, kind: 'remote' as const, label: id, tokenPreview: null, tokenSet: true })),
+      primary: 'office',
+      secureTokenStorage: true,
+      version: 1
+    })
+    const original = $connectionsRegistry.get()
+    installDesktop({ getConnectionFor })
+    try {
+      $connectionsRegistry.set(registry('office'))
+      for (const profile of ['work', 'default', 'work']) {
+        await expect(requestGatewayForAgent('old', profile, 'session.info', { session_id: 'same' })).rejects.toThrow(
+          'No connection with id'
+        )
+      }
+      await expect(openGatewayForAgent('old', 'work')).rejects.toThrow('No connection with id')
+      expect(await ensureGatewayForAgent('old', 'work')).toBe(false)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      expect(gatewayMocks.connect).not.toHaveBeenCalled()
+      await requestGatewayForAgent('office', 'work', 'session.info', { session_id: 'same' })
+      $connectionsRegistry.set(registry('office', 'old'))
+      await requestGatewayForAgent('old', 'work', 'session.info', { session_id: 'same' })
+      expect(getConnectionFor.mock.calls.map(([route]) => route.connectionId)).toEqual(['office', 'old'])
+    } finally {
+      $connectionsRegistry.set(original)
+    }
+  })
+
   it('evicts the entry instead of retrying when the registry no longer knows the id', async () => {
     const getConnectionFor = vi
       .fn()

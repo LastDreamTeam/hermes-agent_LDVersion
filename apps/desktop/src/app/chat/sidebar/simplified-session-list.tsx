@@ -40,6 +40,7 @@ import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { $connectionsRegistry, isRemovedConnection } from '@/store/connection-registry-state'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
@@ -609,9 +610,11 @@ function StoredSessionRow({
   const liveBranchMessage = useStoreSelector($messages, messages =>
     branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
   )
-  const title = branchParent
+  const removed = useStoreSelector($connectionsRegistry, registry => isRemovedConnection(row.connection_id, registry))
+  const displayTitle = branchParent
     ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
     : sessionTitle(row)
+  const title = removed ? `${t.rightSidebar.terminalGatewayRemoved} · ${displayTitle}` : displayTitle
   const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
@@ -647,7 +650,7 @@ function StoredSessionRow({
   // and its menus stand down (see the twin guard below). A provisional new-chat row renders
   // `ProvisionalSessionRow` instead: it has no stored chat to drag, pin or label until the first
   // send promotes it, so its menus offer Delete alone.
-  const carryable = !ambiguous && Boolean(row.id)
+  const carryable = !removed && !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
   const actions = {

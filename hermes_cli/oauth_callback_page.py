@@ -219,7 +219,7 @@ def _render_brand_mark() -> str:
     return (
         '<div class="hero">'
         f'<picture>{dark_source}'
-        f'<img src="{fallback}" alt="Nous Research" width="84" height="84" draggable="false">'
+        f'<img src="{fallback}" alt="Hermes Agent LDVersion" width="84" height="84" draggable="false">'
         "</picture>"
         '<span class="hero-line" aria-hidden="true"></span>'
         "</div>"

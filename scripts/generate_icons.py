@@ -8,8 +8,8 @@ Usage (from repo root):
 Sources of truth — two axes, composed per target:
   Girl art (vector):  assets/nous-girl-black.svg  (black positive space)
                       assets/nous-girl-white.svg  (white positive space)
-                      straight from the Nous brand kit (Inkscape exports,
-                      5487^2 viewBox, one path each).
+                      LDVersion portraits derived from the Nous mark. The dark
+                      version has its own outline and facial cutouts.
 
   Backgrounds (per platform surface, light/dark):
                       assets/backgrounds/squircle-light.svg   white rounded
@@ -52,7 +52,9 @@ Dependencies:
     Pillow and resvg-py are core runtime dependencies; run this file with a
     Hermes runtime interpreter (scripts/generate-icons.mjs uses HERMES_PYTHON).
 
-Outputs (99 files):
+Outputs (see TARGETS for the complete list):
+  assets/ld-banner.svg                                standalone README masthead
+  hermes_cli/assets/nous-girl-{black,white}.png        transparent OAuth marks
   assets/icon-master.svg                              generated light master
   assets/icon-master-dark.svg                         generated dark master
   apps/desktop/assets/icon.png                        1024x1024 squircle (light)
@@ -217,6 +219,8 @@ def _appx_check_sizes() -> dict[str, tuple[str, tuple[int, int]]]:
 # Target sizes for --check's structural verification: relpath -> (format, size)
 CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
     **_appx_check_sizes(),
+    "hermes_cli/assets/nous-girl-black.png": ("PNG", (256, 256)),
+    "hermes_cli/assets/nous-girl-white.png": ("PNG", (256, 256)),
     "apps/desktop/assets/icon.png": ("PNG", (1024, 1024)),
     "apps/desktop/assets/icon-dark.png": ("PNG", (1024, 1024)),
     "apps/desktop/packaging/dmg-volume.icns": ("ICNS", (1024, 1024)),
@@ -248,6 +252,9 @@ CHECK_SIZES: dict[str, tuple[str, tuple[int, int]]] = {
 TARGETS: list[tuple[str, str, object]] = [
     ("assets/icon-master.svg", "svg", None),
     ("assets/icon-master-dark.svg", "svg_dark", None),
+    ("assets/ld-banner.svg", "ld_banner", None),
+    ("hermes_cli/assets/nous-girl-black.png", "portrait", "black"),
+    ("hermes_cli/assets/nous-girl-white.png", "portrait", "white"),
     ("apps/desktop/assets/icon.png", "png", 1024),
     ("apps/desktop/assets/icon.ico", "ico", [16, 24, 32, 48, 64, 128, 256]),
     ("apps/desktop/assets/icon.icns", "icns", None),
@@ -799,6 +806,20 @@ def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:
         return art.master_dark.encode("utf-8")
     if kind == "svg_copy":
         return art.master.encode("utf-8")
+    if kind == "ld_banner":
+        # GitHub proxies README images. Inline both layers so a nested file
+        # request is never needed and the sun cannot show through the face.
+        template = (art.backgrounds / "ld-banner.svg").read_text(encoding="utf-8")
+        marker = "<!-- LD_PORTRAIT -->"
+        if template.count(marker) != 1:
+            raise ValueError("Expected one LD portrait placeholder in the README masthead")
+        layers = "\n    ".join(
+            re.sub(r'\s+id="[^"]*"', "", girl_path(art, tone))
+            for tone in ("white", "black")
+        )
+        banner = template.replace(marker, layers)
+        SafeET.fromstring(banner)
+        return banner.encode("utf-8")
     if kind == "icon_manifest":
         return icon_manifest(art).encode("utf-8")
 
@@ -813,6 +834,9 @@ def target_bytes(art: IconArt, kind: str, arg: object) -> bytes:
         render(art.master, arg, background="#ffffff").convert("RGB").save(buf, "PNG", optimize=True)
     elif kind == "png_dark_white":
         render(art.master_dark, arg, background=DARK_HEX).convert("RGB").save(buf, "PNG", optimize=True)
+    elif kind == "portrait":
+        # OAuth callback pages supply their own background and embed these PNGs.
+        save_png(render_svg(art.girls[arg].read_text(encoding="utf-8-sig"), 256), buf)
     elif kind in ("girl_light", "girl_dark"):
         save_png(girl_mark(art, kind, arg), buf)
     elif kind == "icon_border":
@@ -871,7 +895,7 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     return art, art
 
 
-TEXT_KINDS = frozenset({"svg", "svg_dark", "svg_copy", "icon_manifest"})
+TEXT_KINDS = frozenset({"svg", "svg_dark", "svg_copy", "ld_banner", "icon_manifest"})
 
 
 def decoded_frames(data: bytes) -> list[tuple]:
@@ -926,7 +950,7 @@ def cmd_write(source: Path, out: Path) -> int:
     for rel, kind, arg in TARGETS:
         path = out / rel
         try:
-            if kind in ("svg", "svg_dark", "svg_copy", "icon_manifest"):
+            if kind in TEXT_KINDS:
                 print(f"  {rel}: {path.stat().st_size} bytes {'JSON' if kind == 'icon_manifest' else 'SVG'}")
                 continue
             im = Image.open(path)
@@ -951,9 +975,7 @@ def cmd_write(source: Path, out: Path) -> int:
 
 
 def cmd_check(source: Path, out: Path) -> int:
-    """Structural verification: regenerate every target in memory and assert
-    the invariants that actually matter (there are no committed bytes to
-    byte-compare — outputs are generated on demand)."""
+    """Check renderability and geometry. The CI wrapper checks Git for drift."""
     art, desktop_art = build_art(source)
     problems: list[str] = []
 
@@ -978,8 +1000,10 @@ def cmd_check(source: Path, out: Path) -> int:
         except Exception as exc:
             problems.append(f"{rel}: UNREADABLE ({exc})")
 
-    # squircles must keep transparent corners (alpha extrema include 0)
+    # Tiles and standalone marks must retain both transparent and opaque pixels.
     for rel in (
+        "hermes_cli/assets/nous-girl-black.png",
+        "hermes_cli/assets/nous-girl-white.png",
         "apps/desktop/assets/icon.png",
         "apps/desktop/assets/icon-dark.png",
         "apps/desktop/public/nous-girl.png",

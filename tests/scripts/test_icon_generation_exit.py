@@ -12,6 +12,27 @@ from defusedxml import ElementTree as SafeET
 from PIL import Image
 
 
+def test_ld_readme_banner_embeds_both_portraits_without_external_requests(monkeypatch):
+    """README proxies must be able to serve a standalone image in either theme."""
+    monkeypatch.setitem(sys.modules, "resvg_py", ModuleType("resvg_py"))
+    source = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("ld_banner", source / "scripts/generate_icons.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    art = SimpleNamespace(
+        paths={}, backgrounds=source / "assets/backgrounds",
+        girls={tone: source / f"assets/nous-girl-{tone}.svg" for tone in ("black", "white")},
+    )
+    svg = SafeET.fromstring(module.target_bytes(art, "ld_banner", None))
+    paths = [node.get("d") for node in svg.iter("{http://www.w3.org/2000/svg}path")]
+    for tone in art.girls:
+        assert paths.count(SafeET.fromstring(module.girl_path(art, tone)).get("d")) == 1
+    for node in svg.iter():
+        if "href" in node.attrib:
+            assert node.get("href").startswith("#")
+
+
 @pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
 @pytest.mark.parametrize("editor_export", [False, True])
 def test_svg_readers_accept_bom_without_rewriting_assets(tmp_path, monkeypatch, bom, editor_export):

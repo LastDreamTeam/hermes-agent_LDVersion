@@ -281,6 +281,11 @@ Hermes runtime Python (`HERMES_PYTHON`, else `python` on PATH): Pillow and
 resvg-py are core dependencies. Generated outputs are committed and CI fails if
 they are stale; rerun the generator and commit after changing any source SVG.
 
+LDVersion also generates the transparent OAuth portraits and the self-contained
+README image. Edit `assets/backgrounds/ld-banner.svg` for the layout and keep
+its portrait placeholder. The illustrated macOS disk in `assets/dmg-volume.png`
+is a separate source image. Review it whenever the character changes.
+
 ### Run tests
 
 Use the canonical runner on every host:

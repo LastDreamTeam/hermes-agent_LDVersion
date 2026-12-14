@@ -10,14 +10,16 @@ const { dispatchNativeNotification, notify, requestGatewayForAgent } = vi.hoiste
 vi.mock('@/app/routes', () => ({ INBOX_ROUTE: '/inbox' }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom<null | string>('local') }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent }))
-vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
+vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default'), $profilesByConnection: atom(new Map()) }))
 vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 
 import { $activeConnectionId as activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
+import { notifySessionsChanged } from '@/store/live-sync'
+import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
+import type { ProfileInfo } from '@/types/hermes'
 
 import {
   $inboxAvailable,
@@ -34,6 +36,8 @@ import {
 
 // The real atom is read-only; the mock above is writable so tests can switch source.
 const $activeConnectionId = activeConnectionId as WritableAtom<null | string>
+
+const profile = (name: string) => ({ name }) as ProfileInfo
 
 const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
   delivered_at: 1_700_000_000,
@@ -56,6 +60,7 @@ function serveList(items: InboxItem[]) {
 beforeEach(() => {
   $activeConnectionId.set('local')
   $activeGatewayProfile.set('default')
+  $profilesByConnection.set(new Map())
   $gatewayState.set('open')
   _resetInboxForTests()
   dispatchNativeNotification.mockReset()
@@ -64,6 +69,92 @@ beforeEach(() => {
 })
 
 describe('inbox store', () => {
+  it('merges only the current connection, and routes a colliding run ID to its actual agent', async () => {
+    $profilesByConnection.set(
+      new Map([
+        ['local', [profile('default'), profile('work')]],
+        ['other', [profile('private')]]
+      ])
+    )
+    serveList([item('same')])
+    serveList([item('same', { delivered_at: 1_800_000_000 })])
+    await refreshInbox()
+    expect(requestGatewayForAgent.mock.calls.map(call => call.slice(0, 2))).toEqual([
+      ['local', 'default'],
+      ['local', 'work']
+    ])
+    expect($inboxItems.get().map(row => row.profile)).toEqual(['work', 'default'])
+    expect($inboxUnreadCount.get()).toBe(2)
+
+    requestGatewayForAgent.mockResolvedValueOnce({})
+    const stale = $inboxItems.get()[0]
+    await markInboxItemRead(stale)
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'work', 'inbox.read', {
+      read: true,
+      session_id: 'same'
+    })
+    expect($inboxItems.get().map(row => row.unread)).toEqual([false, true])
+    expect($inboxUnreadCount.get()).toBe(1)
+
+    $activeConnectionId.set('new')
+    $profilesByConnection.set(new Map([['new', [profile('work')]]]))
+    serveList([item('same')])
+    await refreshInbox()
+    await markInboxItemRead(stale)
+    expect($inboxUnreadCount.get()).toBe(1)
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('new', 'work', 'inbox.list', { limit: 200 })
+  })
+
+  it('publishes other agents while a slow one is pending and drops removed owners before late replies', async () => {
+    $profilesByConnection.set(new Map([['local', [profile('default'), profile('work'), profile('slow')]]]))
+    let release!: () => void
+    requestGatewayForAgent.mockRejectedValueOnce(new Error('permission_denied'))
+    serveList([item('good')])
+    requestGatewayForAgent.mockImplementationOnce(
+      () => new Promise(resolve => (release = () => resolve({ items: [item('late')], unread_count: 1 })))
+    )
+    const stop = watchInbox()
+    try {
+      await vi.waitFor(() => expect($inboxItems.get().map(row => row.session_id)).toEqual(['good']))
+      // No global barrier: a newly served owner can complete while the original slow read is pending.
+      serveList([item('new')])
+      $profilesByConnection.set(new Map([['local', [profile('work'), profile('slow'), profile('added')]]]))
+      await vi.waitFor(() => expect($inboxUnreadCount.get()).toBe(2))
+      $profilesByConnection.set(new Map([['local', [profile('work')]]]))
+      release()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect($inboxItems.get().map(row => row.session_id)).toEqual(['good'])
+      expect($inboxUnreadCount.get()).toBe(1)
+      expect(notify).not.toHaveBeenCalled()
+    } finally {
+      stop()
+    }
+  })
+
+  it('coalesces notices by owner and drops a previously available mailbox on denial', async () => {
+    vi.useFakeTimers()
+    $profilesByConnection.set(new Map([['local', [profile('default'), profile('work')]]]))
+    serveList([item('A')])
+    serveList([item('B')])
+    const stop = watchInbox()
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect($inboxUnreadCount.get()).toBe(2)
+      requestGatewayForAgent.mockRejectedValueOnce(new Error('permission_denied'))
+      notifySessionsChanged({ profiles: ['default'] }, { connectionId: 'elsewhere' })
+      notifySessionsChanged({ profiles: ['work'] }, { connectionId: 'local' })
+      notifySessionsChanged({ profiles: ['work'] }, { connectionId: 'local' })
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(3)
+      expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'work', 'inbox.list', { limit: 200 })
+      expect($inboxItems.get().map(row => row.session_id)).toEqual(['A'])
+      expect($inboxUnreadCount.get()).toBe(1)
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('notifies only for unread runs that finish after the first list (the baseline)', async () => {
     // Launch: two unread results already waiting, one run still going.
     serveList([item('a'), item('b'), item('c', { running: true })])
@@ -81,7 +172,11 @@ describe('inbox store', () => {
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify.mock.calls[0][0].message).toContain('Open the Inbox')
     expect(dispatchNativeNotification).toHaveBeenCalledTimes(1)
-    expect(dispatchNativeNotification.mock.calls[0][0]).toMatchObject({ activate: '/inbox', global: true, kind: 'inbox' })
+    expect(dispatchNativeNotification.mock.calls[0][0]).toMatchObject({
+      activate: '/inbox',
+      global: true,
+      kind: 'inbox'
+    })
 
     // The same list again is not news.
     serveList([item('d'), item('c'), item('a'), item('b')])
@@ -95,7 +190,7 @@ describe('inbox store', () => {
     await refreshInbox()
 
     requestGatewayForAgent.mockRejectedValueOnce(new Error('boom'))
-    await expect(markInboxItemRead('a')).rejects.toThrow('boom')
+    await expect(markInboxItemRead($inboxItems.get()[0])).rejects.toThrow('boom')
 
     expect($inboxItems.get().find(entry => entry.session_id === 'a')?.unread).toBe(true)
     expect($inboxUnreadCount.get()).toBe(2)
@@ -103,7 +198,7 @@ describe('inbox store', () => {
     // A successful read whose ack races an older list page that still says unread.
     let ack!: () => void
     requestGatewayForAgent.mockImplementationOnce(() => new Promise(resolve => (ack = () => resolve({}))))
-    const write = markInboxItemRead('a')
+    const write = markInboxItemRead($inboxItems.get()[0])
 
     expect($inboxUnreadCount.get()).toBe(1)
 
@@ -157,7 +252,7 @@ describe('inbox store', () => {
     serveList([item('a')])
     await refreshInbox()
     requestGatewayForAgent.mockResolvedValueOnce({})
-    await markInboxItemRead('a')
+    await markInboxItemRead($inboxItems.get()[0])
 
     expect(requestGatewayForAgent).toHaveBeenNthCalledWith(1, 'homelab', 'marina', 'inbox.list', { limit: 200 })
     expect(requestGatewayForAgent).toHaveBeenNthCalledWith(2, 'homelab', 'marina', 'inbox.read', {

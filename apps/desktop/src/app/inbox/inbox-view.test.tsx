@@ -4,10 +4,14 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import type * as Connections from '@/store/connections'
 import * as Gateway from '@/store/gateway'
-import { $inboxItems, $inboxLoaded } from '@/store/inbox'
+import { $inboxUnreadCount, _resetInboxForTests } from '@/store/inbox'
+import { $profilesByConnection } from '@/store/profile'
+import { $sessionResumeRequest } from '@/store/session'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
+import type { ProfileInfo } from '@/types/hermes'
 
 import { CRON_ROUTE } from '../routes'
 
@@ -19,18 +23,95 @@ vi.mock('@/store/gateway', async importActual => ({
   requestGatewayForAgent: vi.fn(async () => ({ items: [], unread_count: 0 }))
 }))
 
+vi.mock('@/store/connections', async importActual => ({
+  ...(await importActual<typeof Connections>()),
+  $activeConnectionId: atom('local')
+}))
+
 afterEach(() => {
   cleanup()
   providePortalPresentation(atom(false))
   $shellChoice.set(null)
-  $inboxItems.set([])
-  $inboxLoaded.set(false)
+  $profilesByConnection.set(new Map())
+  _resetInboxForTests()
+  vi.mocked(Gateway.requestGatewayForAgent).mockReset()
   vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({ items: [], unread_count: 0 })
 })
+
+it.each([true, false])(
+  'filters the connection inbox and resumes a secondary run with its owner (redesign=%s)',
+  async redesign => {
+    HTMLElement.prototype.scrollIntoView ??= () => undefined
+    HTMLElement.prototype.hasPointerCapture ??= () => false
+    $profilesByConnection.set(
+      new Map([
+        [
+          'local',
+          [
+            { name: 'default', display_name: 'Primary' },
+            { name: 'work', display_name: 'Reports' }
+          ] as ProfileInfo[]
+        ]
+      ])
+    )
+    const row = (id: string) => ({
+      items: [{ session_id: id, delivered_at: 1_800_000_000, job_name: id, unread: true, running: false }],
+      unread_count: 1
+    })
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce(row('task-A')).mockResolvedValueOnce(row('task-B'))
+    await renderInbox(redesign)
+    expect(screen.getByText('task-A')).toBeTruthy()
+    expect(screen.getByText('task-B')).toBeTruthy()
+    expect($inboxUnreadCount.get()).toBe(2)
+    const filter = screen.getByRole('combobox', { name: 'All agents' })
+    fireEvent.keyDown(filter, { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: /Reports/ }))
+    expect(screen.queryByText('task-A')).toBeNull()
+    expect($inboxUnreadCount.get()).toBe(2)
+    fireEvent.click(screen.getByText('task-B'))
+    expect($sessionResumeRequest.get()).toMatchObject({
+      sessionId: 'task-B',
+      ownerRoute: { connectionId: 'local', profile: 'work' }
+    })
+    expect(Gateway.requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'work', 'inbox.read', {
+      session_id: 'task-B',
+      read: true
+    })
+    expect($inboxUnreadCount.get()).toBe(1)
+  }
+)
 
 function Where() {
   return <output aria-label="path">{useLocation().pathname}</output>
 }
+
+it('keeps the last row of a full agent window reachable and counts all unread rows before paging', async () => {
+  const items = Array.from({ length: 200 }, (_, i) => ({
+    session_id: `run-${i}`,
+    job_name: `task-${i}`,
+    unread: true,
+    delivered_at: 1_800_000_000 - i
+  }))
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce({ items, unread_count: 200 })
+  await renderInbox(true)
+  expect($inboxUnreadCount.get()).toBe(200)
+  expect(screen.queryByText('task-199')).toBeNull()
+  for (let i = 0; i < 3; i++) {
+    fireEvent.click(screen.getByText('Load more'))
+  }
+  expect(screen.getByText('task-199')).toBeTruthy()
+  expect(screen.queryByText('Load more')).toBeNull()
+})
+
+it('shows Retry instead of empty results when the gateway does not support Inbox', async () => {
+  vi.mocked(Gateway.requestGatewayForAgent).mockRejectedValueOnce(
+    Object.assign(new Error('unknown method'), { code: -32601 })
+  )
+  await renderInbox(true)
+  expect(screen.queryByText('No results yet')).toBeNull()
+  fireEvent.click(screen.getByText('Retry'))
+  expect(await screen.findByText('No results yet')).toBeTruthy()
+})
 
 async function renderInbox(redesign: boolean) {
   // The shell leaf drives wording; $shellChoice drives which page (and DOM) the component renders.

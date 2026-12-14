@@ -8,6 +8,8 @@ export const esInbox: InboxCopy = {
   emptyTitle: 'Aún no hay resultados',
   emptyDesc:
     'Esta bandeja de entrada muestra los resultados que las tareas programadas de este perfil envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una tarea en Tareas programadas.',
+  multiDesc:
+    'Resultados de tareas programadas enviados a la bandeja de entrada de esta conexión, del más reciente al más antiguo.',
   running: 'En curso',
   unread: 'Sin leer',
   noPreview: 'Terminó sin respuesta.',

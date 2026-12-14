@@ -8,6 +8,7 @@ export interface InboxCopy {
   loadFailed: string
   emptyTitle: string
   emptyDesc: string
+  multiDesc: string
   /** Chip on a run the scheduler is still executing. */
   running: string
   unread: string

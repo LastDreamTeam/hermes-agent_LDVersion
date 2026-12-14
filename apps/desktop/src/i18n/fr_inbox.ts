@@ -8,6 +8,8 @@ export const frInbox: InboxCopy = {
   emptyTitle: 'Aucun résultat pour l’instant',
   emptyDesc:
     "Cette boîte de réception affiche les résultats que les tâches planifiées de ce profil envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une tâche dans Tâches planifiées.",
+  multiDesc:
+    'Résultats envoyés dans la boîte de réception par les tâches planifiées de cette connexion, du plus récent au plus ancien.',
   running: 'En cours',
   unread: 'Non lu',
   noPreview: 'Terminée sans réponse.',

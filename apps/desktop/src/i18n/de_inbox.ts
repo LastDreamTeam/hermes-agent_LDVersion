@@ -8,6 +8,8 @@ export const deInbox: InboxCopy = {
   emptyTitle: 'Noch keine Ergebnisse',
   emptyDesc:
     'Dieser Posteingang zeigt Ergebnisse, die die geplanten Jobs dieses Profils hierher senden. Die Zustellungseinstellungen und letzten Läufe eines Jobs finden Sie unter Geplante Jobs.',
+  multiDesc:
+    'Ergebnisse geplanter Aufgaben dieser Verbindung, die an den Posteingang gesendet wurden. Die neuesten stehen oben.',
   running: 'Läuft',
   unread: 'Ungelesen',
   noPreview: 'Ohne Antwort beendet.',

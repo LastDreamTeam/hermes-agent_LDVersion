@@ -7,26 +7,31 @@ import { useNavigate } from 'react-router'
 
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { PageLoader } from '@/components/page-loader'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { RowButton } from '@/components/ui/row-button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { MINUTE, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
 import {
   $inboxItems,
   $inboxLoaded,
-  $inboxLoadError,
+  $inboxSources,
   type InboxItem,
   markInboxItemRead,
+  type OwnedInboxItem,
   refreshInbox
 } from '@/store/inbox'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
-import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import { $profilesByConnection, profileLabel } from '@/store/profile'
+import { forgetSessionOwnerHintsForSession, requestSessionResume, sessionOwnerRouteFromRow } from '@/store/session'
+import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -68,14 +73,44 @@ function useMinuteClock(): number {
   return now
 }
 
+const PAGE_SIZE = 50
+const ALL = '*'
+
 export function InboxView(props: InboxViewProps) {
+  // Never carry a filter or paging position into a different connection.
+  const connectionId = useStore($activeConnectionId) ?? null
+
+  return <ConnectionInbox {...props} connectionId={connectionId} key={connectionId} />
+}
+
+function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connectionId: null | string }) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const copy = t.inbox
-  const items = useStore($inboxItems)
+  const allItems = useStore($inboxItems)
+  const sources = useStore($inboxSources)
+  const rosters = useStore($profilesByConnection)
+  const roster = connectionId ? rosters.get(connectionId) : undefined
+  const [filter, setFilter] = useState(ALL)
+  const [limit, setLimit] = useState(PAGE_SIZE)
+  const multiple = sources.length > 1
+  const selected = multiple && sources.some(source => source.profile === filter) ? filter : ALL
+  const applies = ({ profile }: { profile: string }) => selected === ALL || profile === selected
+  const items = allItems.filter(applies)
+  const shown = sources.filter(applies)
   const loaded = useStore($inboxLoaded)
-  const loadError = useStore($inboxLoadError)
-  const profile = useStore($activeGatewayProfile)
+  const loading = shown.some(source => source.status === 'loading')
+  const failed = shown.filter(source => source.status === 'failed' || source.status === 'unsupported')
+  const loadError = failed.length > 0 && !items.length
+  const label = (profile: string) => {
+    const row = roster?.find(candidate => candidate.name === profile)
+    const title = row ? profileLabel(row) : profile
+
+    return roster?.some(candidate => candidate.name !== profile && profileLabel(candidate) === title)
+      ? `${title} (${profile})`
+      : title
+  }
+  const description = multiple && selected === ALL ? copy.multiDesc : copy.emptyDesc
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
 
@@ -95,39 +130,78 @@ export function InboxView(props: InboxViewProps) {
     void refreshInbox()
   }, [])
 
-  // The sidebar's door for an untagged (active-profile) row: an explicit
-  // resume, then focus it wherever it already is or load it into main.
-  const open = (item: InboxItem) => {
-    openCronRun(inboxRun(item, profile), id => {
-      forgetSessionOwnerHintsForSession(id)
-      requestSessionResume(id)
-      openSession(id, navigate)
+  const open = (item: OwnedInboxItem) => {
+    if (item.connectionId !== ($activeConnectionId.get() ?? null) || !$inboxItems.get().includes(item)) {
+      return
+    }
+
+    const ownerRoute = sessionOwnerRouteFromRow({
+      connection_id: item.connectionId ?? undefined,
+      profile: item.profile
+    })
+    if (!canOpenSessionOwner(item.session_id, ownerRoute)) {
+      return
+    }
+
+    openCronRun(inboxRun(item, item.profile), id => {
+      if (!ownerRoute) {
+        forgetSessionOwnerHintsForSession(id)
+      }
+      requestSessionResume(id, ownerRoute)
+      openSession(id, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
     })
 
     if (item.unread) {
-      markInboxItemRead(item.session_id).catch(error => notifyError(error, copy.markReadFailed))
+      markInboxItemRead(item).catch(error => notifyError(error, copy.markReadFailed))
     }
   }
 
   const portal = usePortalShell()
 
   const refreshControl = (
-    <Tip label={refreshing ? copy.refreshing : copy.refresh}>
-      <Button
-        aria-label={refreshing ? copy.refreshing : copy.refresh}
-        className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-        disabled={refreshing}
-        onClick={() => void refresh()}
-        size="icon-titlebar"
-        variant="ghost"
-      >
-        {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
-      </Button>
-    </Tip>
+    <div className="flex min-w-0 items-center gap-2">
+      {multiple && (
+        <Select
+          onValueChange={value => {
+            setFilter(value)
+            setLimit(PAGE_SIZE)
+          }}
+          value={selected}
+        >
+          <SelectTrigger aria-label={t.commandCenter.allAgents} className="w-auto max-w-56" size="sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>
+              {t.commandCenter.allAgents} · {copy.unreadCount(sources.reduce((sum, source) => sum + source.unread, 0))}
+            </SelectItem>
+            {sources.map(source => (
+              <SelectItem key={source.profile} value={source.profile}>
+                {label(source.profile)} · {copy.unreadCount(source.unread)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      <Tip label={refreshing ? copy.refreshing : copy.refresh}>
+        <Button
+          aria-label={refreshing ? copy.refreshing : copy.refresh}
+          className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+          disabled={refreshing}
+          onClick={() => void refresh()}
+          size="icon-titlebar"
+          variant="ghost"
+        >
+          {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
+        </Button>
+      </Tip>
+    </div>
   )
 
   const body =
-    !loaded && loadError ? (
+    !items.length && loading ? (
+      <PageLoader label={copy.loading} />
+    ) : loadError ? (
       <div className="grid h-full place-items-center px-6">
         <ErrorState title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
@@ -146,15 +220,28 @@ export function InboxView(props: InboxViewProps) {
               {t.sidebar.nav.cron}
             </Button>
           }
-          description={copy.emptyDesc}
+          description={description}
           title={copy.emptyTitle}
         />
       </div>
     ) : (
-      <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
+      <div className="h-full overflow-y-auto [scrollbar-gutter:stable]" key={selected}>
+        {loading && (
+          <p className="text-center text-xs text-muted-foreground" role="status">
+            {copy.loading}
+          </p>
+        )}
+        {failed.length > 0 && (
+          <p className="mb-2 text-center text-xs text-muted-foreground" role="status">
+            {copy.loadFailed} · {failed.map(row => label(row.profile)).join(', ')}
+            <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="ghost">
+              {t.common.retry}
+            </Button>
+          </p>
+        )}
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
-          {items.map(item => (
-            <li key={item.session_id}>
+          {items.slice(0, limit).map(item => (
+            <li key={`${item.profile}:${item.session_id}`}>
               <RowButton
                 className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
                 onClick={() => open(item)}
@@ -168,6 +255,12 @@ export function InboxView(props: InboxViewProps) {
                   role={item.unread ? 'status' : undefined}
                 />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  {multiple && (
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                      <AgentOrb connectionId={item.connectionId} profile={item.profile} size={16} />
+                      <span className="truncate">{label(item.profile)}</span>
+                    </span>
+                  )}
                   <span className="flex min-w-0 items-center gap-2">
                     <span
                       className={cn(
@@ -194,6 +287,11 @@ export function InboxView(props: InboxViewProps) {
             </li>
           ))}
         </ul>
+        {items.length > limit && (
+          <Button className="mx-auto flex" onClick={() => setLimit(n => n + PAGE_SIZE)} size="sm" variant="ghost">
+            {t.sidebar.loadMore}
+          </Button>
+        )}
       </div>
     )
 
@@ -205,7 +303,7 @@ export function InboxView(props: InboxViewProps) {
         <div className="inbox-stage page-stage">
           <PageHeader
             actions={refreshControl}
-            description={items.length === 0 ? undefined : copy.emptyDesc}
+            description={items.length === 0 ? undefined : description}
             title={copy.title}
           />
           <div className="inbox-body">{body}</div>

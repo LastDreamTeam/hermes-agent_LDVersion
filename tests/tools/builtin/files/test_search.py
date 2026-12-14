@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from terminal_backends.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment, _find_bash
 from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.search import (
     Searcher,
@@ -85,7 +85,10 @@ def test_literal_search_differential_oracle_rg_native_shell_and_grep(tmp_path_fa
     expected = _python_literal_oracle(root, needle)
     ops = ShellFileOperations(LocalEnvironment(cwd=str(root)), cwd=str(root))
 
-    for lane in ("rg-native", "rg-shell", "grep"):
+    # The native runner starts a POSIX process group. Exercise only real
+    # transports for this host, including both shell engines on Windows.
+    lanes = ("rg-native", "rg-shell", "grep") if ops.shell.native_read_enabled() else ("rg-shell", "grep")
+    for lane in lanes:
         with patch.object(ops.shell, "native_read_enabled", return_value=(lane == "rg-native")):
             if lane == "grep":
                 real_has = ops.shell.has_command
@@ -124,6 +127,8 @@ def test_dead_session_cwd_still_searches_absolute_path(tmp_path):
     gone.rmdir()
     r = ops.search("FIND_ME", path=str(target_dir), target="content")
     assert r.error is None and r.total_count == 1
+    assert ops.shell.cwd == str(gone)
+    assert ops.search("FIND_ME", path="target", target="content").error
 
 
 def test_auto_multiline_zero_match_hints_and_multipath_search(tmp_path, monkeypatch):
@@ -139,7 +144,7 @@ def test_auto_multiline_zero_match_hints_and_multipath_search(tmp_path, monkeypa
 
     # Auto-multiline \n regex matches across lines when rg is present.
     if ops.shell.has_command("rg"):
-        r_ml = ops.search(r"def foo\(\):\n\s+return 42", path=str(proj), target="content")
+        r_ml = ops.search(r"def foo\(\):\r?\n\s+return 42", path=str(proj), target="content")
         assert r_ml.error is None and r_ml.total_count >= 1
 
     # Case mismatch & hidden-only zero-match hints name the files that matched, not just a count.
@@ -237,7 +242,7 @@ def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch
 
     ctx_dir = tmp_path / "ctx"
     ctx_dir.mkdir()
-    (ctx_dir / "a.py").write_text("before\nhit\nafter\n", encoding="utf-8")
+    (ctx_dir / "a.py").write_bytes(b"before\r\nhit\r\nafter\r\n")
     ctx = _j(search_tool(pattern="hit", path=str(ctx_dir), context=1, task_id=task))
     assert ctx["complete"].startswith("Complete: 3 result rows in 1 files")  # 1 hit + 2 context rows
     assert [m["content"] for m in ctx["matches"]] == ["before", "hit", "after"]
@@ -303,7 +308,8 @@ class _BashRecordingEnv:
         self.max_stdout = 0
 
     def execute(self, command, timeout=60, **kwargs):
-        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, errors="replace",
+        # Use Hermes's shell (Git Bash on Windows), not the WSL launcher.
+        proc = subprocess.run([_find_bash(), "-c", command], capture_output=True, encoding="utf-8", errors="replace",
                               timeout=timeout + 30, check=False)
         out = proc.stdout + (proc.stderr or "")
         self.max_stdout = max(self.max_stdout, len(out))
@@ -443,14 +449,31 @@ def test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers(tmp_path):
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     marker = tmp_path / "fsmon_ran"
     subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", f"touch {marker}"], check=True)
-    (repo / ".gitignore").write_text("ignored_dir/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("ignored_dir/\n忽略 目录_dir/\n", encoding="utf-8")
     (repo / "ignored_dir").mkdir()
+    (repo / "忽略 目录_dir").mkdir()
     (repo / "kept_dir").mkdir()
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(repo)), cwd=str(repo))
     r = ops.search("*_dir", path=str(repo), target="files")
     assert r.error is None and not marker.exists()
-    assert any("kept_dir" in f for f in r.files) and not any("ignored_dir" in f for f in r.files)
+    assert {Path(f).name for f in r.files} == {"kept_dir"}
+
+
+@pytest.mark.platforms("windows")
+def test_git_ignore_keeps_remote_msys_shaped_paths_on_windows():
+    root = "/d/remote/repo"
+    hidden, visible = (f"{root}/ignored", f"{root}/kept")
+
+    def respond(command, kwargs):
+        assert "core.fsmonitor=false" in command and f"-C '{root}'" in command
+        if "check-ignore" in command:
+            assert kwargs["stdin_data"] == f"{hidden}\n{visible}"
+            return {"returncode": 0, "output": hidden + "\n"}
+        return {"returncode": 0, "output": ""}
+
+    ops = ShellFileOperations(_StubSearchEnv(respond))
+    assert ops.searcher._filter_gitignored_paths([hidden, visible], root) == [visible]
 
 
 @pytest.mark.platforms("linux", "macos")

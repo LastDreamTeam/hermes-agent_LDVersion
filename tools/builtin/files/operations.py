@@ -23,7 +23,7 @@ from pathlib import Path
 
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
 from terminal_backends.environment import env_uses_host_filesystem
-from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, _msys_to_windows_path
+from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, _msys_to_windows_path, _resolve_safe_cwd
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
@@ -222,8 +222,9 @@ class Shell:
     to the native rg spawn env, the macOS ``is_local`` check and the filename-search root keys.
     """
 
-    def __init__(self, terminal_env, cwd: str | None = None):
+    def __init__(self, terminal_env, cwd: str | None = None, *, pinned_cwd: str | None = None):
         self.env = terminal_env
+        self._pinned_cwd = pinned_cwd
         # Never os.getcwd(): that is the HOST path, absent inside container backends.
         self.init_cwd = (
             cwd
@@ -245,7 +246,21 @@ class Shell:
         picked up immediately; ``init_cwd`` is only a fallback for envs that don't track cwd
         (using it for every call once made patches "succeed" with a plausible diff while
         landing in the wrong directory)."""
-        return getattr(self.env, "cwd", None) or self.init_cwd
+        return self._pinned_cwd or getattr(self.env, "cwd", None) or self.init_cwd
+
+    def absolute_search_shell(self, path: str) -> Optional["Shell"]:
+        """Recover a Windows shell probe after the terminal cwd vanished.
+
+        Only one existing absolute operand can safely move to a live cwd.
+        A relative operand or a list must never resolve under an ancestor.
+        Keep the shared session and its command lookup caches untouched.
+        """
+        if not _IS_WINDOWS or not self.host_fs:
+            return None
+        root = _msys_to_windows_path(path)
+        if not os.path.isabs(root) or not os.path.exists(root):
+            return None
+        return Shell(self.env, pinned_cwd=_resolve_safe_cwd(self.cwd))
 
     @property
     def host_fs(self) -> bool:

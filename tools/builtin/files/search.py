@@ -486,7 +486,7 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     usable payload remains. ``warning`` is attached to files_only/content results."""
     stdout, limit_reason = _search_stdout_and_limit(result)
     diagnostics, payload = _split_tool_diagnostics(
-        stdout, row_mark=_FILE_ROW_MARK if output_mode == "files_only" else "")
+        stdout.replace("\r\n", "\n"), row_mark=_FILE_ROW_MARK if output_mode == "files_only" else "")
     if result.exit_code in _SHELL_EXEC_FAILURE_CODES:
         # The shell could not run the engine at all (126 not executable, 127 not found).
         return SearchResult(error=f"Search failed: {result.stdout.strip() or 'Search error'}",
@@ -602,6 +602,9 @@ class Searcher:
         probe = self._path_exists_probe(path)
         exists_probe = probe.stdout
         if probe.cwd_error:
+            if shell := self.shell.absolute_search_shell(path):
+                return Searcher(shell)._dispatch_search(
+                    pattern, path, target, file_glob, limit, offset, output_mode, context, order)
             return SearchResult(error=probe.cwd_error)
         if "exists" not in exists_probe and "not_found" not in exists_probe:
             return SearchResult(error=(f"Terminal environment unavailable: could not stat {path} "
@@ -1092,7 +1095,11 @@ class Searcher:
         if not paths:
             return paths
 
-        escaped_root = self.shell.quote(root)
+        # Git for Windows is native, while find prints MSYS paths. MSYS argv
+        # conversion is disabled here and never applies to stdin. Keep find's
+        # original spelling for stat and the caller. Remote paths are opaque.
+        native_git = _IS_WINDOWS and self.shell.host_fs
+        escaped_root = self.shell.quote_native(root) if native_git else self.shell.quote(root)
         lookup_cwd = self.shell.lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
         probe = self.shell.run(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
@@ -1101,13 +1108,17 @@ class Searcher:
         if probe.exit_code != 0:
             return paths
 
+        check_paths = paths
+        if native_git:
+            base = _msys_to_windows_path(root)
+            check_paths = [os.path.relpath(_msys_to_windows_path(p), base).replace("\\", "/") for p in paths]
         result = self.shell.run(
-            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
+            f"git -c core.fsmonitor=false -c core.quotePath=false -C {escaped_root} check-ignore --stdin",
             cwd=lookup_cwd, timeout=10,
-            stdin_data="\n".join(paths),
+            stdin_data="\n".join(check_paths),
         )
         ignored = set(result.stdout.splitlines())
-        return [item_path for item_path in paths if item_path not in ignored]
+        return [original for original, checked in zip(paths, check_paths) if checked not in ignored]
 
     def _sort_paths_by_mtime(self, paths: list[str]) -> list[str]:
         """Sort paths newest-first using metadata from the active backend."""
@@ -1443,7 +1454,14 @@ class Searcher:
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
-        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        parsed = _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        if line_cap and _IS_WINDOWS and self.shell.host_fs:
+            # Git Bash grep emits /c/... rather than a path local consumers can open.
+            for match in parsed.matches:
+                match.path = _msys_to_windows_path(match.path)
+            parsed.files = [_msys_to_windows_path(p) for p in parsed.files]
+            parsed.counts = {_msys_to_windows_path(p): n for p, n in parsed.counts.items()}
+        return parsed
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int,

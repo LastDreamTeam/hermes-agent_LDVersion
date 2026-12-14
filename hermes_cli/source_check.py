@@ -7,13 +7,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import urllib.error
 import urllib.request
 
@@ -187,6 +188,40 @@ def _request_with(url: str, accept: str, token: str | None) -> str:
         return response.read(2 * 1024 * 1024).decode("utf-8-sig").strip()
 
 
+def _local_proxy_hint() -> str:
+    """Describe only the HTTPS route urllib would use, never credentials or a PAC URL."""
+    from hermes_cli.env_loader import dotenv_published_values
+    from hermes_cli.update_proxy_env import MARKER
+
+    raw = urllib.request.getproxies().get("https")
+    if not raw or urllib.request.proxy_bypass("api.github.com"):
+        return ""
+    url = urlsplit(raw if "://" in raw else "//" + raw)
+    if url.hostname not in ("localhost", "127.0.0.1", "::1") or not url.port:
+        return ""
+    host = "[::1]" if url.hostname == "::1" else url.hostname
+    if raw in dotenv_published_values("HTTPS_PROXY"):
+        source = ".env 的 HTTPS_PROXY"
+    elif "HTTPS_PROXY" in os.environ.get(MARKER, "").upper().split(","):
+        source = "桌面端解析的系统代理"
+    elif urllib.request.getproxies_environment().get("https"):
+        source = "继承的 HTTPS_PROXY"
+    else:
+        source = "系统代理"
+    return f"（{source} {host}:{url.port}）"
+
+
+def _git_proxy_hint(stderr: str) -> str:
+    """Give Git's separate proxy failure without forwarding remote URLs or raw stderr."""
+    local = re.search(r"failed to connect to (localhost|127\.0\.0\.1|\[::1\]|::1)(?: port |:)(\d{1,5})\b",
+                      stderr, re.IGNORECASE)
+    proxy_error = r"could not resolve proxy|proxy connect|connect tunnel failed|proxy authentication required"
+    if not local and not re.search(proxy_error, stderr, re.IGNORECASE):
+        return ""
+    endpoint = f"（{local[1]} 端口 {local[2]}）" if local else ""
+    return f"git ls-remote 代理连接失败{endpoint}，请检查 Git 的 http.proxy 和 remote.origin.proxy 设置。"
+
+
 def _branch_tip(repository: str | None, branch: str, root: Path, git: str,
                 remote: str = "origin") -> tuple[str | None, bool, str | None]:
     """``(sha, missing, failure)``: ``missing`` only on a confirmed empty advertisement;
@@ -202,6 +237,8 @@ def _branch_tip(repository: str | None, branch: str, root: Path, git: str,
         except Exception as exc:
             sha = None
             failure = describe_github_failure(exc, authenticated=github_token() is not None)
+            if isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError):
+                failure += _quiet(_local_proxy_hint, "")
         if _is_full_sha(sha):
             return sha, False, None
         if failure is None:
@@ -220,6 +257,9 @@ def _branch_tip(repository: str | None, branch: str, root: Path, git: str,
         return sha, False, None
     if result.returncode == 2:
         return None, True, None
+    git_hint = _git_proxy_hint(result.stderr or "")
+    if git_hint:
+        return None, False, f"{failure} {git_hint}" if failure else git_hint
     detail = (result.stderr or "").strip().splitlines()
     return None, False, failure or (f"`git ls-remote {remote}` failed: {detail[-1]}" if detail
                                     else f"`git ls-remote {remote}` returned no tip.")
@@ -726,9 +766,11 @@ def _load_home_dotenv(home: Path) -> None:
     background update check that only needs the home ``.env``.
     """
     from hermes_cli.env_loader import load_hermes_dotenv
+    from hermes_cli.update_proxy_env import prefer_dotenv_proxy_env
 
     try:
         load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+        prefer_dotenv_proxy_env()
     except Exception:
         logger.debug("home dotenv unavailable to the update probe", exc_info=True)
 

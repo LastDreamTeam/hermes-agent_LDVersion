@@ -1,3 +1,5 @@
+import { createConnection } from 'node:net'
+
 import { session } from 'electron'
 
 import { configuredUpdateHosts } from './update-hosts'
@@ -11,7 +13,8 @@ import { configuredUpdateHosts } from './update-hosts'
  * that went direct and died where direct access is blocked. Chromium already
  * resolves the system proxy (PAC included), so ask it for the hosts the update
  * reaches and hand the answer to the children as proxy env. Explicit proxy env
- * always wins: it is returned untouched.
+ * wins unless Windows has replaced a refused, unauthenticated local listener
+ * with another live loopback proxy. Never fall back to DIRECT on a failure.
  *
  * The env is for the update's children only. The hand-off script, the staged
  * updater and `hermes update` start the relaunched Desktop and gateways, which
@@ -118,16 +121,19 @@ function noProxyEnv(
   isWindows: boolean
 ): { env: NodeJS.ProcessEnv; added: string[] } {
   const userValues = valuesAnyCase(userEnv, 'no_proxy')
-  const entries = userValues.join(',').split(',').map((entry: string): string => entry.trim())
+  const entries = userValues
+    .join(',')
+    .split(',')
+    .map((entry: string): string => entry.trim())
   const value = [...new Set([...entries.filter(Boolean), ...LOCAL_BYPASS, ...direct])].join(',')
   const env: NodeJS.ProcessEnv = {}
   const added: string[] = []
 
   for (const key of NO_PROXY_KEYS) {
     env[key] = value
-    // On Windows a `No_Proxy` IS `NO_PROXY` to the child and to the relaunched app's restore, so
-    // it is saved like an exact match; marked as added, the restore would delete the user's value.
-    const own = userEnv[key] ?? (isWindows ? valuesAnyCase(userEnv, 'no_proxy')[0] : undefined)
+    // Windows passes just one case-insensitive variable. Save one canonical
+    // copy and remove the injected alias before restoring the user's entry.
+    const own = isWindows ? (key === 'NO_PROXY' ? userValues[0] : undefined) : userEnv[key]
 
     if (own === undefined) {
       added.push(key)
@@ -139,6 +145,56 @@ function noProxyEnv(
   return { env, added }
 }
 
+/** Only compare plain, credential-free loopback listeners. Never dial a remote host to test a setting. */
+function localListener(raw: string): URL | null {
+  try {
+    const url = new URL(raw)
+
+    return url.protocol === 'http:' &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      url.pathname === '/' &&
+      !url.search &&
+      !url.hash
+      ? url
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** A timeout, name resolution error or policy denial cannot prove the old listener has gone. */
+function listenerState(url: URL): Promise<'open' | 'refused' | 'unknown'> {
+  return new Promise(resolve => {
+    const socket = createConnection({ host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 80) })
+    const finish = (state: 'open' | 'refused' | 'unknown') => {
+      socket.destroy()
+      resolve(state)
+    }
+
+    // Windows can take about two seconds to return WSAECONNREFUSED.
+    socket.setTimeout(3000, () => finish('unknown'))
+    socket.once('connect', () => finish('open'))
+    socket.once('error', (error: NodeJS.ErrnoException) =>
+      finish(error.code === 'ECONNREFUSED' ? 'refused' : 'unknown')
+    )
+  })
+}
+
+/** Windows spawn keeps only one case-insensitive key. Remove stale mixed-case aliases in the child copy. */
+export function withUpdateProxy(env: NodeJS.ProcessEnv, patch: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const child = { ...env }
+
+  if (patch[UPDATE_PROXY_MARKER] && Object.keys(child).some(key => PROXY_ENV_KEYS.includes(key.toUpperCase()))) {
+    for (const key of Object.keys(child)) {
+      if (PROXY_ENV_KEYS.includes(key.toUpperCase()) || NO_PROXY_KEYS.includes(key.toUpperCase())) delete child[key]
+    }
+  }
+
+  return { ...child, ...patch }
+}
+
 export async function systemProxyEnv(
   env: NodeJS.ProcessEnv,
   resolveProxy: (url: string) => Promise<string>,
@@ -148,9 +204,12 @@ export async function systemProxyEnv(
 ): Promise<NodeJS.ProcessEnv> {
   // A value an earlier update marked as the Desktop's is never the user's own.
   const userEnv = restoreUserProxyEnv({ ...env })
-  const explicitNames = new Set(PROXY_ENV_KEYS.map((key: string): string => key.toLowerCase()))
+  const explicit = Object.entries(userEnv)
+    .filter(([key, value]) => PROXY_ENV_KEYS.includes(key.toUpperCase()) && value?.trim())
+    .map(([, value]) => value!.trim())
+  const previous = isWindows && explicit.length ? localListener(explicit[0]) : null
 
-  if ([...explicitNames].some((name: string): boolean => valuesAnyCase(userEnv, name).some(value => value.trim()))) {
+  if (explicit.length && (!previous || explicit.some(value => localListener(value)?.origin !== previous.origin))) {
     return {}
   }
 
@@ -164,7 +223,7 @@ export async function systemProxyEnv(
   const answers = await Promise.all(
     hosts.map(async (host: string) => {
       // A PAC script that fails to load leaves Chromium itself going direct.
-      const raw = await resolveProxy(`https://${host}/`).catch((): string => 'DIRECT')
+      const raw = await resolveProxy(`https://${host}/`).catch((): string => (previous ? 'UNKNOWN' : 'DIRECT'))
 
       return { host, kind: pacKind(raw)[0] || 'DIRECT', proxy: proxyUrlFromPac(raw) }
     })
@@ -173,7 +232,9 @@ export async function systemProxyEnv(
   const routed = answers.filter(answer => answer.kind !== 'DIRECT')
   const proxies = new Set(routed.map(answer => answer.proxy))
 
-  if (!routed.length) {
+  // Do not weaken an existing proxy requirement. A partial PAC answer could
+  // otherwise silently add api.github.com (or a private mirror) to NO_PROXY.
+  if (!routed.length || (previous && routed.length !== answers.length)) {
     return {}
   }
 
@@ -188,6 +249,14 @@ export async function systemProxyEnv(
   }
 
   const proxy = routed[0].proxy as string
+  if (previous) {
+    const next = localListener(proxy)
+
+    if (!next || next.origin === previous.origin) return {}
+    if ((await listenerState(previous)) !== 'refused' || (await listenerState(next)) !== 'open') return {}
+    note(`[updates] 旧回环代理 ${previous.host} 拒绝连接，本次更新使用系统代理 ${next.host}`)
+  }
+
   const direct = answers.filter(answer => answer.kind === 'DIRECT').map(answer => answer.host)
   const noProxy = noProxyEnv(userEnv, direct, isWindows)
 

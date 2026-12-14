@@ -589,6 +589,31 @@ def test_the_desktop_probe_entry_never_resolves_external_secret_sources(installa
     assert resolved == []
 
 
+def test_branch_tip_reports_separate_proxy_failures_without_credentials(monkeypatch, tmp_path):
+    from hermes_cli import source_check
+
+    def refused(*args):
+        raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
+
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("HERMES_UPDATE_SYSTEM_PROXY", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://person:private@127.0.0.1:7101/")
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setattr(source_check, "_request", refused)
+    error = "fatal: unable to access 'https://private@github.com/': Failed to connect to 127.0.0.1 port 7102"
+    monkeypatch.setattr(source_check, "remote_git_run",
+                        lambda *a, **kw: subprocess.CompletedProcess([], 128, "", error))
+    tip, missing, message = source_check._branch_tip("fixture/fork", "main_ld", tmp_path, "git")
+    assert tip is None and not missing
+    assert "HTTPS_PROXY" in message and "127.0.0.1:7101" in message
+    assert "git ls-remote" in message and "7102" in message
+    assert "person" not in message and "private" not in message
+    assert not source_check._git_proxy_hint("fatal: repository 'https://github.com/org/proxy' not found")
+    monkeypatch.setenv("NO_PROXY", "*")
+    assert "7101" not in source_check._branch_tip("fixture/fork", "main_ld", tmp_path, "git")[2]
+
+
 def test_branch_tip_failure_names_the_cause(installation):
     from hermes_cli.source_check import check_for_updates
     root, _linked, home, _base, _head, responses, _requests, _git = installation

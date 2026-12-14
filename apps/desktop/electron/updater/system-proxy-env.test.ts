@@ -1,10 +1,12 @@
+import { once } from 'node:events'
 import fs from 'node:fs'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { LOCAL_BYPASS, restoreUserProxyEnv, systemProxyEnv, updateProxyEnv } from './system-proxy-env'
+import { LOCAL_BYPASS, restoreUserProxyEnv, systemProxyEnv, updateProxyEnv, withUpdateProxy } from './system-proxy-env'
 
 // Chromium's answer for the system proxy: only github.com goes through it, every other host direct.
 vi.mock('electron', () => ({
@@ -19,6 +21,60 @@ const pac = (answers: Record<string, string>) => async (url: string) => answers[
 const proxied = (value: string) => ({ HTTPS_PROXY: value, https_proxy: value, HTTP_PROXY: value, http_proxy: value })
 
 describe('update child proxy env from the system proxy (#123387)', () => {
+  it('switches only the Windows update child when a local proxy moves, with real loopback sockets', async () => {
+    const open = async () => {
+      const server = createServer(socket => socket.end())
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const address = server.address()
+
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP address')
+
+      return { server, host: `127.0.0.1:${address.port}` }
+    }
+    const first = await open()
+    const next = await open()
+    const user = { Https_Proxy: `http://${first.host}`, ALL_PROXY: `http://${first.host}`, No_Proxy: 'private.local' }
+    const resolve = pac({ 'github.com': `PROXY ${next.host}` })
+    const patch = () => systemProxyEnv(user, resolve, ['github.com'], undefined, true)
+
+    try {
+      expect(await patch()).toEqual({})
+      first.server.close()
+      await once(first.server, 'close')
+      expect(await systemProxyEnv(user, resolve, ['github.com', 'api.github.com'], undefined, true)).toEqual({})
+      const child = withUpdateProxy(user, await patch())
+
+      expect(child.HTTPS_PROXY).toBe(`http://${next.host}`)
+      expect(child.ALL_PROXY).toBeUndefined()
+      expect(child.Https_Proxy).toBeUndefined()
+      expect(child.NO_PROXY?.split(',')).toContain('private.local')
+      expect(restoreUserProxyEnv({ ...child }).HTTPS_PROXY).toBeUndefined()
+      expect(user.Https_Proxy).toBe(`http://${first.host}`)
+      next.server.close()
+      await once(next.server, 'close')
+      expect(await patch()).toEqual({})
+    } finally {
+      if (first.server.listening) first.server.close()
+      if (next.server.listening) next.server.close()
+    }
+  }, 15_000)
+
+  it('does not override authenticated or mixed proxies, bypass-all, or non-Windows settings', async () => {
+    const resolve = vi.fn(async () => 'PROXY 127.0.0.1:7899')
+    const local = { HTTPS_PROXY: 'http://127.0.0.1:7890' }
+
+    for (const env of [
+      { HTTPS_PROXY: 'http://user:secret@127.0.0.1:7890' },
+      { ...local, HTTP_PROXY: 'http://corp:8123' },
+      { ...local, NO_PROXY: '*' }
+    ]) {
+      expect(await systemProxyEnv(env, resolve, ['github.com'], undefined, true)).toEqual({})
+    }
+    expect(await systemProxyEnv(local, resolve, ['github.com'], undefined, false)).toEqual({})
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
   it('hands the system proxy to children that read only proxy env, bypassing hosts the system sends direct', async () => {
     const env = await systemProxyEnv(
       { PATH: '/usr/bin' },
@@ -62,7 +118,14 @@ describe('update child proxy env from the system proxy (#123387)', () => {
     for (const answer of ['SOCKS 10.0.0.9:1080', 'SOCKS5 10.0.0.9:1080', 'HTTPS 10.0.0.9:443']) {
       const notes: string[] = []
 
-      expect(await systemProxyEnv({}, async () => answer, ['github.com'], note => notes.push(note))).toEqual({})
+      expect(
+        await systemProxyEnv(
+          {},
+          async () => answer,
+          ['github.com'],
+          note => notes.push(note)
+        )
+      ).toEqual({})
       expect(notes.join()).toContain(`github.com=${answer.split(' ')[0]}`)
     }
   })
@@ -111,8 +174,13 @@ describe('update child proxy env from the system proxy (#123387)', () => {
 
     expect(env.NO_PROXY?.split(',')).toContain('corp.internal')
     expect(env.HERMES_UPDATE_SYSTEM_PROXY?.split(',')).not.toContain('NO_PROXY')
-    expect(new Set(Object.entries(restored).filter(([key]) => key.toLowerCase() === 'no_proxy').map(([, v]) => v)))
-      .toEqual(new Set(['corp.internal']))
+    expect(
+      new Set(
+        Object.entries(restored)
+          .filter(([key]) => key.toLowerCase() === 'no_proxy')
+          .map(([, v]) => v)
+      )
+    ).toEqual(new Set(['corp.internal']))
   })
 
   it("keeps a fork origin and the user's package mirrors direct when the system sends them direct (S2)", async () => {

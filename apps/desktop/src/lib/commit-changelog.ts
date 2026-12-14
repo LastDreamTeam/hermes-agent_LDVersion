@@ -107,6 +107,10 @@ export function parseCommitHeader(raw: string): ParsedCommit {
   }
 }
 
+export function isVisibleCommit({ type, subject }: ParsedCommit): boolean {
+  return Boolean(subject) && !(type && HIDDEN_TYPES.has(type))
+}
+
 function tidySubject(subject: string): string {
   const cleaned = subject
     .replace(/\s+/g, ' ')
@@ -141,7 +145,7 @@ export function buildCommitChangelog(
 
     const parsed = parseCommitHeader(commit.summary ?? '')
 
-    if (parsed.type && HIDDEN_TYPES.has(parsed.type)) {
+    if (!isVisibleCommit(parsed)) {
       continue
     }
 

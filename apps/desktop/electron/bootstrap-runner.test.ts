@@ -96,8 +96,8 @@ test('LD installer falls back to main_ld when the stamp has no branch', () => {
   const stamp = { commit: ZERO_COMMIT, branch: null }
   assert.deepEqual(installRefForStamp(stamp), { ref: 'main_ld', cacheKey: 'branch-main_ld', pinned: false })
   const release = { commit: 'a'.repeat(40), branch: 'main_ld' }
-  assert.equal(installRefForStamp(release).ref, release.commit)
-  assert.equal(installRefForStamp(release, { pinCommit: false }).ref, 'main_ld')
+  assert.equal(installRefForStamp(release)?.ref, release.commit)
+  assert.equal(installRefForStamp(release, { pinCommit: false })?.ref, 'main_ld')
   assert.deepEqual(buildPinArgs(release, { pinCommit: false }), ['-Branch', 'main_ld'])
 })
 

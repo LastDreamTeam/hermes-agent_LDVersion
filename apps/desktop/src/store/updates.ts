@@ -1324,7 +1324,10 @@ async function followBackendUpdate(
     if (polled === null) {
       if (!reconnecting) {
         reconnecting = true
-        deadline = Date.now() + BACKEND_RETURN_MAX_MS
+        // A confirmed action may still be building while the dashboard is unreachable.
+        // Keep the original bounded deadline instead of encouraging a duplicate install.
+        const confirmed = ctx.actionId && last?.running && last.action_id === ctx.actionId
+        deadline = confirmed ? Math.max(actionDeadline, Date.now() + BACKEND_RETURN_MAX_MS) : Date.now() + BACKEND_RETURN_MAX_MS
         setBackendApplyStage('restart', 'updates.applyStatus.restarting')
       }
       continue
@@ -1364,8 +1367,11 @@ async function followBackendUpdate(
   if (isBackendFollowCancelled(cancelGen)) { return CANCELLED_RESULT }
   if (hasObservedBackendCancel(observedCancel, ctx.actionId)) { return finishObservedBackendCancel() }
 
+  const unconfirmed = Date.now() >= deadline && (last?.exit_code ?? null) === null
   return failBackendApply(
-    { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
+    unconfirmed
+      ? { shown: translateNow('updates.applyStatus.unconfirmed'), result: 'Backend update has not been confirmed.' }
+      : { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
     last,
     ctx.actionId
   )

@@ -1053,8 +1053,14 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         assert check_data["can_apply"] is False
         assert check_data["update_command"] == data["update_command"]
 
-    def test_update_hermes_spawns_with_action_id(self, monkeypatch):
+    @pytest.mark.parametrize("branch", [None, "main_ld"])
+    def test_update_hermes_spawns_with_action_id(self, monkeypatch, branch):
         from hermes_cli import web_server
+        from hermes_cli.web_routers import actions
+
+        # Avoid deriving the expected command from the test runner's checkout.
+        monkeypatch.setattr(actions, "_fork_update_branch", lambda root: branch)
+        monkeypatch.setattr(actions, "_live_dashboard_update", lambda log_dir: None)
 
         class Proc:
             pid = 12345
@@ -1082,7 +1088,8 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             "action_id": "a" * 32,
         }
         assert calls == [
-            (["update"], "hermes-update", {"HERMES_ACTION_ID": "a" * 32})
+            (["update"] + (["--branch", branch] if branch else []), "hermes-update",
+             {"HERMES_ACTION_ID": "a" * 32})
         ]
 
     def test_update_hermes_reuses_running_action(self, monkeypatch):

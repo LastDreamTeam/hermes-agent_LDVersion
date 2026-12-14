@@ -1457,6 +1457,25 @@ describe('applyBackendUpdate recovery', () => {
     expect(getActionStatusSpy).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps following an identified live update across a long web build outage', async () => {
+    const actionId = '7'.repeat(32)
+    const status = { action_id: actionId, name: 'hermes-update', lines: [], pid: 7 }
+    const start = Date.now()
+    updateHermesSpy.mockResolvedValue({ ...status, ok: true })
+    getActionStatusSpy.mockResolvedValueOnce({ ...status, running: true, exit_code: null })
+      .mockImplementation(async () => {
+        if (Date.now() - start < 8 * 60_000) { throw new Error('ECONNRESET') }
+        return { ...status, running: false, exit_code: null, receipt: {
+          action_id: actionId, started_at: new Date(start).toISOString(),
+          finished_at: new Date().toISOString(), outcome: 'success'
+        } }
+      })
+
+    const promise = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(8 * 60_000 + 2000)
+    await expect(promise).resolves.toMatchObject({ ok: true })
+  })
+
   it('restores the fixed action deadline after reconnecting', async () => {
     updateHermesSpy.mockResolvedValue({ action_id: 'a'.repeat(32), ok: true, name: 'hermes-update', pid: 1 })
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,6 +149,101 @@ class _FakeRequest:
 
     async def json(self) -> dict:
         return self._payload
+
+
+@pytest.mark.asyncio
+async def test_dashboard_restart_rejoins_only_its_live_update(tmp_path, monkeypatch):
+    action = "c" * 32
+    (tmp_path / "hermes-update.action_id").write_text(action)
+    record = {"action_id": action, "outcome": "running", "pid": 777, "finished_at": None}
+    monkeypatch.setattr(actions, "_server_path", lambda _name: tmp_path)
+    monkeypatch.setattr(actions, "is_commit_build", lambda _p: False)
+    monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
+    monkeypatch.setattr("hermes_cli.update_contract.evaluate_update_admission", lambda _p: None)
+    monkeypatch.setattr("hermes_cli.update_lock.read_live_update", lambda **_kw: _FakeProc())
+    monkeypatch.setattr("hermes_cli.update_receipt.read_receipt_for_action", lambda _id: record)
+    monkeypatch.setattr("hermes_cli.update_receipt._owner_alive", lambda _data: True)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "update.log")
+    monkeypatch.setattr(update_wait, "collect_update_active_work", list)
+    for attr in ("_ACTION_IDS", "_ACTION_PROCS", "_ACTION_RESULTS"):
+        monkeypatch.setattr(actions, attr, {})
+    monkeypatch.setattr(actions, "_spawn_hermes_action", lambda *_a, **_k: pytest.fail("duplicate update"))
+
+    started = await actions.update_hermes(_FakeRequest({}))
+    assert started["already_running"] and started["action_id"] == action
+    with pytest.raises(HTTPException) as conflict:
+        await actions.update_hermes(_FakeRequest({"action_id": "d" * 32}))
+    assert conflict.value.status_code == 409
+    status = await actions.get_action_status("hermes-update", action_id=action)
+    assert status["running"] and status["exit_code"] is None and not status["can_cancel"]
+    assert status["action_id"] == action and status["pid"] == 777
+    record["action_id"] = "d" * 32
+    assert not (await actions.get_action_status("hermes-update", action_id=action))["running"]
+    record.update(action_id=action, outcome="success")
+    assert (await actions.get_action_status("hermes-update", action_id=action))["exit_code"] is None
+    record["finished_at"] = "2026-12-14T12:05:00Z"
+    done = await actions.get_action_status("hermes-update", action_id=action)
+    assert not done["running"] and done["exit_code"] == 0 and done["action_id"] == action
+
+
+@pytest.mark.parametrize("holder,live,expected", [
+    (777, 777, True), (888, 888, True),
+    (777, 888, False), (888, 777, False),  # a live sibling cannot vouch for a reused PID
+    (999, 777, False), (0, 777, False), (None, 777, False),
+])
+def test_detached_update_requires_the_lock_holders_own_identity(tmp_path, monkeypatch, holder, live, expected):
+    action = "b" * 32
+    (tmp_path / "hermes-update.action_id").write_text(action)
+    record = {"action_id": action, "outcome": "running", "pid": 777, "writer_pid": 888}
+    monkeypatch.setattr(actions, "_server_path", lambda _name: tmp_path)
+    monkeypatch.setattr("hermes_cli.update_receipt.read_receipt_for_action", lambda _id: record)
+    monkeypatch.setattr("hermes_cli.update_lock.read_live_update",
+                        lambda **_kw: None if holder is None else _FakeProc(holder))
+    monkeypatch.setattr("hermes_cli.process_identity._pid_alive_matches", lambda pid, _ct, **_kw: pid == live)
+    assert actions._live_dashboard_update(tmp_path) == ((action, holder) if expected else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome,code", [("success", 0), ("partial", 1), ("failed", None)])
+async def test_polling_replaced_update_identifies_the_terminal_receipt(tmp_path, monkeypatch, outcome, code):
+    # A is still polling. B has finished after the dashboard restart and the log rotated.
+    old, current = "a" * 32, "b" * 32
+    (tmp_path / "hermes-update.action_id").write_text(current)
+    record = {"action_id": current, "outcome": outcome, "finished_at": "2026-12-14T12:05:00Z"}
+    monkeypatch.setattr(actions, "_server_path", lambda _name: tmp_path)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "update.log")
+    monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _id: record)
+    for attr in ("_ACTION_IDS", "_ACTION_PROCS", "_ACTION_RESULTS"):
+        monkeypatch.setattr(actions, attr, {})
+    status = await actions.get_action_status("hermes-update", action_id=old)
+    assert status["action_id"] == current and not status["running"]
+    assert status["exit_code"] == code
+    # Keep the legacy unscoped response shape when no completion marker is present.
+    assert "action_id" not in await actions.get_action_status("hermes-update")
+
+
+@pytest.mark.asyncio
+async def test_observed_exit_stays_correlated_until_the_next_action(tmp_path, monkeypatch):
+    old, current = "a" * 32, "b" * 32
+    name = "hermes-update"
+    proc = _FakeProc()
+    proc.returncode = 0
+    monkeypatch.setattr(actions, "_server_path", lambda _name: tmp_path)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "update.log")
+    stale = {"action_id": current, "outcome": "running", "finished_at": None}
+    monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _id: stale)
+    monkeypatch.setattr(actions, "_live_dashboard_update", lambda _dir: pytest.fail("already exited"))
+    monkeypatch.setattr(actions, "_ACTION_PROCS", {name: proc})
+    monkeypatch.setattr(actions, "_ACTION_IDS", {name: current})
+    monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
+    monkeypatch.setattr(actions, "_ACTION_COMMANDS", {})
+    for _ in range(2):
+        status = await actions.get_action_status(name, action_id=old)
+        assert status["action_id"] == current and status["exit_code"] == 0
+    # Another dashboard starts a replacement. Its sidecar outranks our cached exit.
+    (tmp_path / "hermes-update.action_id").write_text("c" * 32)
+    status = await actions.get_action_status(name, action_id=current)
+    assert status["exit_code"] is None
 
 
 @pytest.mark.asyncio

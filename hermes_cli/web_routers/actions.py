@@ -13,7 +13,7 @@ import subprocess
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -81,7 +81,10 @@ _UPDATE_REFUSAL_ERROR_CODES = {
 
 def _finish_action(name: str, exit_code: Optional[int], pid: Optional[int]) -> None:
     """Record a terminal result and drop the live-process registries for ``name``."""
-    _ACTION_RESULTS[name] = {"exit_code": exit_code, "pid": pid}
+    result: dict[str, Any] = {"exit_code": exit_code, "pid": pid}
+    if name == "hermes-update" and (action_id := _ACTION_IDS.get(name)):
+        result["action_id"] = action_id
+    _ACTION_RESULTS[name] = result
     for registry in (_ACTION_PROCS, _ACTION_COMMANDS, _ACTION_IDS):
         registry.pop(name, None)
 
@@ -323,6 +326,31 @@ def _fork_update_branch(root: Path) -> Optional[str]:
     return None
 
 
+def _live_dashboard_update(log_dir: Path) -> Optional[tuple[str, int]]:
+    """A restarted dashboard loses Popen. Rejoin only its own still-running, lock-backed action."""
+    from hermes_cli import update_lock, update_receipt
+
+    name = "hermes-update"
+    latest = (_latest_spawned_update_action_id(_tail_lines(log_dir / _ACTION_LOG_FILES[name], 2000))
+              or _persisted_action_id(log_dir, name))
+    if not latest:
+        return None
+    record = update_receipt.read_receipt_for_action(latest)
+    if (not record or record.get("action_id") != latest or record.get("finished_at")
+            or record.get("outcome") != "running"):
+        return None
+    holder = update_lock.read_live_update(install_root=_server_path("PROJECT_ROOT"))
+    if not holder or holder.pid <= 0 or holder.pid not in (record.get("pid"), record.get("writer_pid")):
+        return None
+    # The receipt may span a handoff. A surviving sibling must not validate
+    # the other process's PID after it was reused by a different update.
+    owner = record.copy()
+    for key in ("pid", "writer_pid"):
+        if owner.get(key) != holder.pid:
+            owner.pop(key, None)
+    return (latest, holder.pid) if update_receipt._owner_alive(owner) else None
+
+
 @router.post("/api/hermes/update")
 async def update_hermes(request: Request):
     """Kick off ``hermes update`` or escalate an already-waiting update when ``escalate: true``."""
@@ -391,6 +419,13 @@ async def update_hermes(request: Request):
                         prev_action_id,
                         log_dir / _ACTION_LOG_FILES["hermes-update"],
                     )
+            detached = await asyncio.to_thread(_live_dashboard_update, _server_path("_ACTION_LOG_DIR"))
+            if detached is not None:
+                live_id, pid = detached
+                if expected_action_id and expected_action_id != live_id:
+                    raise HTTPException(status_code=409, detail="Update action is no longer current.")
+                return {"ok": True, "pid": pid, "name": "hermes-update", "action_id": live_id,
+                        "already_running": True, "forced": False}
             action_id = secrets.token_hex(16)
             subcommand = ["update", "--force"] if force else ["update"]
             fork_branch = await asyncio.to_thread(_fork_update_branch, _server_path("PROJECT_ROOT"))
@@ -687,7 +722,7 @@ def _completed_exit_code(
         return result.get("exit_code")
     if durable_action_id:
         return 0
-    if receipt is not None and receipt.get("outcome") in ("success", "partial"):
+    if receipt and receipt.get("finished_at") and receipt.get("outcome") in ("success", "partial"):
         # No in-memory result and no log marker (e.g. log rotated), but THIS
         # action's receipt proves a completed run: report its outcome rather than
         # a null clients time out on. ``partial`` maps to exit 1 like the CLI.
@@ -745,6 +780,7 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     spawned_action_id = None
     action_log_tail: list[str] = tail
     update_receipt_summary = action_receipt_summary = None
+    result = _ACTION_RESULTS.get(name)
     if name == "hermes-update":
         # ``hermes update`` mirrors to the ROOT home's update.log (main_dashboard), never this
         # dashboard's profile home: read it where it is written.
@@ -753,7 +789,11 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
         durable_update_action_id = _durable_completed_update_action_id(_tail_lines(log_file_path("update"), 2000))
         action_log_tail = _tail_lines(log_dir / log_file_name, 2000)
         spawned_action_id = (_latest_spawned_update_action_id(action_log_tail)
-                             or _persisted_action_id(log_dir, name) or _ACTION_IDS.get(name))
+                             or _persisted_action_id(log_dir, name) or _ACTION_IDS.get(name)
+                             or (result or {}).get("action_id"))
+        if result and result.get("action_id") not in (None, spawned_action_id):
+            # A newer spawn by another dashboard supersedes our cached exit.
+            result = None
         if durable_update_action_id != spawned_action_id:
             # The root log is shared by every profile: another profile's (or an older) run's
             # completion never certifies the action this dashboard started.
@@ -775,7 +815,6 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     proc = _ACTION_PROCS.get(name)
     observed_exit_action_id = None
     if proc is None:
-        result = _ACTION_RESULTS.get(name)
         running = False
         pid = result.get("pid") if result else None
         exit_code = _completed_exit_code(result, durable_update_action_id, action_receipt_summary)
@@ -818,6 +857,11 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
             else None
         )
         verified_done_id = observed_exit_action_id or durable_update_action_id or terminal_receipt_id
+        # Scoped callers must see whose terminal result they received, even
+        # after a restart or log rotation. Never echo an unverified query ID.
+        if queried_action_id and not running and (verified_done_id or exit_code is not None):
+            if completed_id := verified_done_id or spawned_action_id:
+                response["action_id"] = completed_id
         target_action_id = queried_action_id or active_action_id or observed_exit_action_id or spawned_action_id
         target_receipt_summary = action_receipt_summary
         if target_action_id and target_action_id != spawned_action_id:
@@ -828,10 +872,19 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
                 else None
             )
 
-        active_work = await asyncio.to_thread(collect_update_active_work) if running else []
+        # A detached update can be followed, never cancelled via our absent Popen handle.
+        if (proc is None and exit_code is None and not verified_done_id and action_receipt_summary
+                and action_receipt_summary.get("outcome") == "running"):
+            detached = await asyncio.to_thread(_live_dashboard_update, log_dir)
+            if detached and detached[0] == spawned_action_id:
+                running, active_action_id = True, detached[0]
+                response.update(running=True, action_id=detached[0], pid=detached[1], exit_code=None)
+
+        controllable = running and proc is not None
+        active_work = await asyncio.to_thread(collect_update_active_work) if controllable else []
         wait_state = detect_update_wait_state(
             action_log_tail,
-            running=running,
+            running=controllable,
             action_id=active_action_id,
         )
         cancelling, cancelled = await asyncio.to_thread(

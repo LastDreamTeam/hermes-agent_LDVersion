@@ -72,6 +72,7 @@ vi.mock('@/store/voice-live', async () => {
   return {
     $voiceLiveStatus: atom(null),
     engineStatusFor: () => null,
+    liveEngineToStart: () => null,
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
     selectedVoiceChatMode: vi.fn(() => 'chained')
   }
@@ -105,7 +106,6 @@ function Composer({ disabled, target }: { disabled: boolean; target: string }) {
     disabled,
     focusInput: vi.fn(),
     insertText: vi.fn(),
-    maxRecordingSeconds: 60,
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => 'spoken text'),
     sessionId: null,

@@ -121,12 +121,14 @@ it('does not rescan the log for handoffs on each keystroke in the composer', asy
   await vi.waitFor(() => expect(input.disabled).toBe(false))
   const scans = handoffScans.count
   const outcomes = outcomeRuns.count
+  const renders = historyRenders.count
 
   for (const text of ['h', 'he', 'hel', 'hell', 'hello']) {
     await act(async () => { fireEvent.change(input, { target: { value: text } }) })
   }
 
   expect(input.value).toBe('hello')
+  expect(historyRenders.count - renders).toBe(0)
   expect(handoffScans.count - scans).toBe(0)
   expect(outcomeRuns.count - outcomes).toBe(0)
 })

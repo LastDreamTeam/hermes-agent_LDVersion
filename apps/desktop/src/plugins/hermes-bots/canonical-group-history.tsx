@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { Codicon, Tip, type ToolRecord } from '@hermes/plugin-sdk'
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -115,8 +115,13 @@ function EventBody({ decorateText, event, labels, notice }: {
 
   // Remote room text cannot resolve local files, images, directives or rich fences.
   // The shared preview renderer permits only explicit public web links, opened on a click.
-  return MessageTextContent ? <MessageTextContent decorateText={decorateText} media={false} previewOnly text={text} /> : <>{text}</>
+  return <MessageBody decorateText={decorateText} text={text} />
 }
+
+// Prepending older events changes the roster and handoffs but not the Markdown of existing replies.
+const MessageBody = memo(function MessageBody({ decorateText, text }: { decorateText?: (children: ReactNode) => ReactNode; text: string }) {
+  return MessageTextContent ? <MessageTextContent decorateText={decorateText} media={false} previewOnly text={text} /> : <>{text}</>
+})
 
 // Previews download the whole file over RPC; larger or unsized images keep only Download.
 const IMAGE_PREVIEW_MAX_BYTES = 5 * 1024 * 1024
@@ -175,7 +180,7 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   const { connectionId, profile, roomId } = binding
   const previewable = !!attachmentId && size !== undefined && size <= IMAGE_PREVIEW_MAX_BYTES
 
-  // History loads the whole room: fetch only near the viewport. Leaving before its turn gives up the queued place;
+  // Fetch only near the viewport. Leaving before its turn gives up the queued place;
   // a started download runs to completion and is shared if the preview returns.
   useEffect(() => {
     const el = box.current
@@ -205,8 +210,73 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
+const HISTORY_STEP = 30
+const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
+const NOTICE_KEYS = {
+  'turn.failed': 'turnFailed',
+  'turn.cancelled': 'turnCancelled',
+  'turn.deferred': 'turnDeferred',
+  'member.unavailable': 'memberUnavailable',
+  'room.stop_requested': 'roomStopped',
+  'room.disbanded': 'roomDisbanded',
+  'authority.lost': 'authorityLost'
+} as const
+const ROW_KINDS = new Set([
+  ...MESSAGE_KINDS, ...Object.keys(NOTICE_KEYS), ASSIGNMENT_EVENT_KIND, ROUTED_EVENT_KIND, CONTINUED_EVENT_KIND, 'room.members_changed'
+])
+
+/** Window only display rows. Invisible transport events still drive attribution, handoffs,
+ * tools and pause eligibility, and never displace a reply in the window. */
+function useHistoryWindow(events: CanonicalGroupEvent[]) {
+  const { t } = sdk.useI18n()
+  const rows = useMemo(() => events.filter(event => ROW_KINDS.has(event.kind) || isBoundedActivity(event)), [events])
+  const [earliest, setEarliest] = useState<number>()
+  const control = useRef<HTMLDivElement>(null)
+  const anchor = useRef<{ scroller: HTMLElement; row: Element; top: number } | null>(null)
+  const start = Math.max(0, rows.length - HISTORY_STEP)
+  const offset = earliest === undefined ? start : Math.min(start, Math.max(0, rows.findIndex(row => row.seq >= earliest)))
+  const head = offset > 0 ? rows[offset].seq : undefined
+
+  // Once a reader scrolls up, live appends must not evict the line being read.
+  useEffect(() => {
+    const scroller = control.current?.closest<HTMLElement>('[data-room-transcript]')
+
+    if (!scroller || earliest !== undefined || head === undefined) {return}
+    const hold = () => {
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 48) {setEarliest(head)}
+    }
+
+    scroller.addEventListener('scroll', hold)
+
+    return () => scroller.removeEventListener('scroll', hold)
+  }, [earliest, head])
+
+  useLayoutEffect(() => {
+    const saved = anchor.current
+    anchor.current = null
+    if (saved?.row.isConnected) {
+      // A simultaneous append also changes scrollHeight. Use the same outer
+      // row so only rows inserted above the reader affect its position.
+      saved.scroller.scrollTop += saved.row.getBoundingClientRect().top - saved.top
+    }
+  }, [earliest])
+
+  const earlier = offset > 0 && <div className="self-center" ref={control}>
+    <sdk.Button onClick={() => {
+      const scroller = control.current?.closest<HTMLElement>('[data-room-transcript]')
+      const row = control.current?.nextElementSibling
+
+      if (scroller && row) {anchor.current = { scroller, row, top: row.getBoundingClientRect().top }}
+      setEarliest(rows[Math.max(0, offset - HISTORY_STEP)].seq)
+    }} size="sm" variant="text">{t.assistant.thread.showEarlier}</sdk.Button>
+  </div>
+
+  return { earlier, shown: rows.slice(offset) }
+}
+
 export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
+  const { earlier, shown } = useHistoryWindow(events)
   const b = botsText()
   const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
     ? event.payload.previous_members as CanonicalRoomMember[] : [])
@@ -242,17 +312,9 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
  return member?.display_name || member?.handle || id }
 
-  const notices = new Map([
-    ['turn.failed', labels.turnFailed],
-    ['turn.cancelled', labels.turnCancelled],
-    ['turn.deferred', labels.turnDeferred],
-    ['member.unavailable', labels.memberUnavailable],
-    ['room.stop_requested', labels.roomStopped],
-    ['room.disbanded', labels.roomDisbanded],
-    ['authority.lost', labels.authorityLost]
-  ])
+  const notices = new Map(Object.entries(NOTICE_KEYS).map(([kind, key]) => [kind, labels[key]]))
 
-  return <>{events.map(event => <Fragment key={event.seq}>
+  return <>{earlier}{shown.map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
@@ -313,8 +375,6 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices
 
   return <MessageRow author={author} avatarFor={avatarFor} binding={binding} decorateText={decorateText} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} tools={tools} />
 }
-
-const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
 
 function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
   author?: string; member?: CanonicalRoomMember; memberId?: string

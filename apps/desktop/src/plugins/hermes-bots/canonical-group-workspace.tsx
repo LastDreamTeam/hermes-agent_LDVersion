@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -10,6 +10,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
+import { readRoomRange, ROOM_LOG_PAGE, type RoomLog, useEarlierRoomLog } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, publishPendingGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
@@ -54,19 +55,9 @@ const sameGroupPayload = (payload: Record<string, unknown>, text: string, attach
 const ROOM_POLL_MS = 2000
 const ROOM_BACKSTOP_MS = 15_000
 
-
 /** One room read: `current` settles when it ends, `next` is the one read queued behind it, `answered` once its
  *  groups.state reply is in. */
 type RoomRead = { current: Promise<void>; next?: Promise<void>; answered?: boolean }
-
-/** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
- *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
- *  holds is skipped, and a gap is refused, so the view is always a prefix of the room log. */
-export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page: readonly T[]): null | T[] {
-  const fresh = page.filter(event => event.seq > cursor)
-
-  return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
-}
 
 const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; draft: string; attachments: number; driver: boolean }) =>
   gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.draft.trim() || gate.attachments > 0)
@@ -341,7 +332,11 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
   // is new, not the whole room.
-  const applied = useRef<{ epoch?: number; log: RoomEvent[] } | null>(null)
+  const applied = useRef<RoomLog | null>(null)
+  const commitLog = useCallback((next: RoomLog) => {
+    applied.current = next
+    setEvents(next.log)
+  }, [])
   const changeEvents = useRef(false)
 
   // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
@@ -350,6 +345,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   // settle drops the read in flight (refreshAfterChange).
   // `answered`: its groups.state reply is in, so a reconnect from here on may have lost pushes it did not see.
   const reading = useRef<RoomRead | null>(null)
+  const earlier = useEarlierRoomLog({
+    binding, first: events[0], visible, applied, reading, commitLog, invalidCursor: labels.invalidLogCursor
+  })
   // The shown view's poll timer: every read clears it when it starts and re-arms it when it ends.
   const pollTimer = useRef<{ started: () => void; ended: (failed: boolean) => void } | null>(null)
 
@@ -396,31 +394,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     return refresh()
   }
 
-  // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
-  // the applied prefix once instead of recopied per page.
-  const readLogAfter = async (cursor: number, current: () => boolean) => {
-    const pages: RoomEvent[][] = []
-
-    for (;;) {
-      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
-      if (!current()) {return null}
-      const fresh = roomLogPageAfter(cursor, page.events)
-
-      // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
-      if (!fresh || (page.has_more && !fresh.length)) {throw new Error(labels.invalidLogCursor)}
-
-      if (fresh.length) {
-        pages.push(fresh)
-        cursor = fresh[fresh.length - 1].seq
-      }
-
-      if (!page.has_more) {return pages}
-    }
-  }
-
   const commitRoomRead = (snapshot: RoomState, log: RoomEvent[]) => {
     // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
-    applied.current = { epoch: snapshot.room.authority_epoch, log }
+    commitLog({ epoch: snapshot.room.authority_epoch, log })
     changeEvents.current = snapshot.change_events === true
     setPreview(null)
     setState(snapshot)
@@ -431,7 +407,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       setNotice(current => current === 'stopped' ? '' : current)
     }
 
-    setEvents(log)
     setReadError('')
   }
 
@@ -449,7 +424,10 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
     // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
     // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
-    const cursor = log.at(-1)?.seq ?? 0
+    // Only jump to the tail when a long room advertises a usable watermark.
+    // Small rooms and older gateways retain their original sequential reads.
+    const tail = reset && latest !== undefined && Number.isSafeInteger(latest) && latest > ROOM_LOG_PAGE
+    const cursor = tail ? latest - ROOM_LOG_PAGE : log.at(-1)?.seq ?? 0
     if (reset && latest !== cursor) {
       // Show only metadata from this room's own state response. A re-host also invalidates
       // the old transcript and its actions, even if the first page of the new log fails.
@@ -463,11 +441,13 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       setReadError('')
     }
 
-    const pages = latest === cursor ? [] : await readLogAfter(cursor, current)
+    const pages = latest === cursor ? [] : await readRoomRange(binding, cursor, tail ? latest : undefined, epoch, current, labels.invalidLogCursor)
     if (!pages || !current()) {return}
 
-    // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
-    commitRoomRead(snapshot, pages.length ? log.concat(...pages) : log)
+    // Earlier pages can finish while the live delta is in flight. Keep that
+    // prefix when appending, but never carry it to a different authority.
+    const before = reset ? log : applied.current?.log ?? log
+    commitRoomRead(snapshot, pages.length ? before.concat(...pages) : before)
   }
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the shown view's poll timer, socket lease and push listeners
@@ -810,7 +790,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
-  const avatarFor = (name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />
+  const avatarFor = useCallback((name: string, size: number, member?: CanonicalRoomMember) =>
+    <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />, [binding.connectionId])
 
   // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
   useEffect(() => holdCanonicalRoomLive(binding), [binding])
@@ -824,7 +805,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   })
 
   // Hover Reply: continue that message's thread, addressed to the member who wrote it.
-  const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
+  const replyTo = useCallback((member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
     setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
 
     const activeMember = members.find(candidate => candidate.member_id === member?.member_id)
@@ -835,7 +816,23 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
 
     focusComposerEnd(composerInput)
-  }
+  }, [members])
+
+  // Keep typing outside the history render path without freezing a previous
+  // render's Stop or Continue handlers. A partial log cannot prove a pause actionable.
+  const actions = useRef({ continueDiscussion, stop })
+  useLayoutEffect(() => { actions.current = { continueDiscussion, stop } })
+  const maxContinues = events[0]?.seq > 1 ? undefined : driver?.max_continues
+  const downloads = offersGroupMethod(methods, 'groups.attachment.download')
+  const epoch = state?.room.authority_epoch
+  const history = useMemo(() =>
+    <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={downloads} events={events}
+      key={epoch} members={members} onReply={replyTo} pause={{
+        busy, stopping, maxContinues,
+        onContinue: discussion => actions.current.continueDiscussion(discussion),
+        onStop: () => actions.current.stop()
+      }} />,
+  [avatarFor, binding, busy, downloads, epoch, events, maxContinues, members, replyTo, stopping, visible])
 
   // Text pastes stay in the composer; only files go through the picker's upload.
   const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
@@ -907,8 +904,11 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
-          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
-            pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
+          {preview && !readError && <p className="self-center text-xs text-(--ui-text-tertiary)" role="status">{labels.loadingGroup}</p>}
+          {earlier.failed && <div className="self-center text-xs" role="alert">
+            {labels.invalidLogCursor} <Button onClick={earlier.retry} size="sm" variant="text">{labels.retry}</Button>
+          </div>}
+          {history}
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)

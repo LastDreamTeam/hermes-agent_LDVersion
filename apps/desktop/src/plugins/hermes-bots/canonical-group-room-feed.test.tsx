@@ -5,7 +5,7 @@ import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 // The room view follows the room log by this contract: it reads only after its cursor,
-// applies a page only from cursor+1 (the view stays a prefix of the log), refreshes on groups.changed, and
+// applies a page only from cursor+1 (the view stays contiguous), refreshes on groups.changed, and
 // keeps a slow poll because a push can be lost.
 const request = vi.hoisted(() => vi.fn())
 const listeners = vi.hoisted(() => new Map<string, Set<(event: Record<string, unknown>) => void>>())
@@ -62,7 +62,8 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: { ...gateway.host, requestProfile: request, onEvent } }
 })
 
-import { CanonicalGroupWorkspace, roomLogPageAfter } from './canonical-group-workspace'
+import { roomLogPageAfter } from './canonical-group-log'
+import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const binding = { connectionId: 'local', profile: 'team', roomId: 'feed', roomName: 'Room' }
 const message = (seq: number, text = `m${seq}`) => ({ seq, kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text } })
@@ -78,7 +79,7 @@ function serveRoom(room: { log: ReturnType<typeof message>[]; changeEvents?: boo
     if (method === 'groups.log') {
       const since = params.since_seq ?? 0
       const after = room.log.filter(event => event.seq > since)
-      const events = after.slice(0, room.pageSize ?? 100)
+      const events = after.slice(0, Math.min(room.pageSize ?? 100, params.limit ?? 100))
 
       return { events, has_more: events.length < after.length }
     }
@@ -156,6 +157,105 @@ it('reads only what is new after the first refresh, across pages', async () => {
   await screen.findByText('m4')
   expect(logReads()).toEqual([0, 2, 3])
   expect(screen.getAllByText(/^m\d$/).map(node => node.textContent)).toEqual(['m1', 'm2', 'm3', 'm4'])
+})
+
+it('paints a long room from one tail read, keeps live updates flowing during backfill, and reveals earlier messages in place', async () => {
+  const room = { log: Array.from({ length: 900 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  const serve = request.getMockImplementation()!
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.log' && args[2].since_seq < 800) {await held}
+
+    return serve(...args)
+  })
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  const newest = await screen.findByText('m900')
+  expect(logReads()[0]).toBe(800)
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
+  expect(screen.queryByText('m870')).toBeNull()
+  const scroller = screen.getByRole('log')
+  Object.defineProperties(scroller, { scrollHeight: { value: 1000 }, clientHeight: { value: 400 } })
+  fireEvent.scroll(scroller)
+  await waitFor(() => expect(logReads()).toEqual([800, 700]))
+  room.log.push(message(901))
+  emit('groups.changed')
+  await screen.findByText('m901')
+  expect(screen.getByText('m871')).toBeTruthy()
+  expect(logReads()).toEqual([800, 700, 900])
+  await act(async () => { release() })
+  await waitFor(() => expect(logReads()).toContain(600))
+  expect(screen.getByText('m900')).toBe(newest)
+  expect(screen.getAllByText('m901')).toHaveLength(1)
+  const earlier = screen.getByRole('button', { name: 'Show earlier messages' })
+  const first = view.container.querySelector<HTMLElement>('[data-room-message]')!
+  first.getBoundingClientRect = () => ({ top: first === view.container.querySelector('[data-room-message]') ? 50 : 500 } as DOMRect)
+  fireEvent.click(earlier)
+  expect(screen.getByText('m870')).toBeTruthy()
+  expect(scroller.scrollTop).toBe(450)
+  expect(screen.getByText('m900')).toBe(newest)
+})
+
+it('drops a delayed earlier page when a room changes authority, even at the same sequence', async () => {
+  let epoch = 1
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  request.mockImplementation(async (_route, method, params) => {
+    if (method === 'groups.state') {
+      return { room: { ...binding, members: [], latest_seq: 101, authority_epoch: epoch }, driver_status: {} }
+    }
+
+    if (method !== 'groups.log') {return {}}
+    const owner = epoch
+
+    if (params.since_seq === 0 && owner === 1) {await held}
+    const events = params.since_seq === 0 ? [message(1, 'prefix-' + owner)]
+      : Array.from({ length: 100 }, (_, i) => ({ ...message(i + 2, 'tail-' + owner), kind: i === 99 ? 'message.user' : 'turn.started' }))
+
+    return { events, authority: { epoch: owner }, has_more: params.since_seq === 0 }
+  })
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('tail-1')
+  await waitFor(() => expect(logReads()).toContain(0))
+  epoch = 2
+  emit('groups.changed')
+  await screen.findByText('tail-2')
+  await act(async () => { release() })
+  await screen.findByText('prefix-2')
+  expect(screen.queryByText('prefix-1')).toBeNull()
+  expect(screen.queryByText('tail-1')).toBeNull()
+})
+
+it('rejects mixed-epoch backfill and waits for a complete discussion before offering Continue', async () => {
+  let firstEpoch = 1
+  const discussion = 'question'
+  const log = [
+    { ...message(1), event_id: discussion },
+    ...Array.from({ length: 99 }, (_, i) => ({ seq: i + 2, kind: 'turn.started', payload: {} })),
+    { seq: 101, kind: 'room.activity', payload: { status: 'bounded', reason_code: 'max_messages', discussion_event_id: discussion } }
+  ]
+  request.mockImplementation(async (_route, method, params) => {
+    if (method === 'groups.state') {
+      return { room: { room_id: binding.roomId, members: [], latest_seq: 101, authority_epoch: 2 }, driver_status: { max_continues: 3 } }
+    }
+
+    if (method !== 'groups.log') {return {}}
+    // A byte budget splits the latest page into two smaller replies.
+    const events = log.slice(params.since_seq, params.since_seq + Math.min(50, params.limit))
+
+    return { events, authority: { epoch: params.since_seq ? 2 : firstEpoch }, has_more: events.at(-1)?.seq !== 101 }
+  })
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByRole('alert')
+  expect(logReads()).toEqual([1, 51, 0])
+  expect(screen.queryByTestId('room-continue')).toBeNull()
+  expect(screen.queryByText('m1')).toBeNull()
+  firstEpoch = 2
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByTestId('room-continue')
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect(logReads()).toEqual([1, 51, 0, 0])
 })
 
 it('refuses a page that would leave a hole and keeps the view it has', async () => {

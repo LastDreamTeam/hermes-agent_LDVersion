@@ -192,6 +192,7 @@ function buildManifest(
   }
 }
 
+// Real Git and Python startup across all channels can take over 30s on Windows.
 it('carries each install channel from Python publication checks into the source handoff', async (): Promise<void> => {
   const temporary: string = fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-channel-'))
   const origin: string = path.join(temporary, 'origin')
@@ -489,7 +490,7 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     })
     fs.rmSync(temporary, { recursive: true, force: true })
   }
-}, 30000)
+}, 90_000)
 
 it('validates sourceChannelName for stable, canary, and main and rejects other names', (): void => {
   expect(sourceChannelName('stable')).toBe('stable')

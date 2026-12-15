@@ -97,7 +97,13 @@ import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
-import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
+import {
+  $activeGatewayProfile,
+  newSessionInAgent,
+  newSessionInProfile,
+  normalizeProfileKey,
+  requestFreshSession
+} from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
@@ -1141,6 +1147,26 @@ const textButton = (className: string, onClick: () => void, label: ReactNode) =>
   </button>
 )
 
+const MissingWorkspaceNewChat: FC<{ className: string; label: string }> = ({ className, label }) => {
+  // A hidden Bot chat may belong to a different agent than the foreground gateway.
+  // Wait for the thread owner rather than sending the next message to a guessed owner.
+  const { connectionId, profile } = useComposerScope()
+
+  if (!profile) {
+    return null
+  }
+
+  const startDraft = () => {
+    if (connectionId) {
+      newSessionInAgent({ connectionId, profile }, { workspaceTarget: null })
+    } else {
+      newSessionInProfile(profile, { workspaceTarget: null })
+    }
+  }
+
+  return textButton(className, startDraft, label)
+}
+
 // Out of credits runs the same recovery as the banner and toast: the failing provider's own
 // billing page (Nous → Settings → Billing). A plan limit is Nous billing. Without this chat's
 // billing descriptor Hermes doesn't know where a third-party provider bills, so no button.
@@ -1245,8 +1271,15 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   compress: ({ className, copy }) => (
     <CompressConversationAction className={className} label={copy.errorCompressConversation} />
   ),
-  start_new_session: ({ className, copy, link }) =>
-    textButton(className, requestFreshSession, link ? copy.errorStartNewChatLink : copy.errorStartNewSession),
+  start_new_session: ({ className, copy, link, surface }) => {
+    const label = link ? copy.errorStartNewChatLink : copy.errorStartNewSession
+
+    return surface?.code === 'workspace_unavailable' ? (
+      <MissingWorkspaceNewChat className={className} label={label} />
+    ) : (
+      textButton(className, requestFreshSession, label)
+    )
+  },
   edit_message: ({ className, copy }) => <EditPreviousMessageAction className={className} label={copy.editMessage} />,
   open_hermes_folder: ({ className, copy, ownerProfile }) =>
     window.hermesDesktop?.logsRoot

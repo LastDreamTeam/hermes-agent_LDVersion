@@ -456,7 +456,7 @@ class InMemoryMaintenance:
             row for sid, row in self._rows().items()
             if not row["archived"] and row["end_reason"] != END_REASON_COMPRESSION
             and not (exclude_pinned and (row.get("pinned") or sid in tail))
-            and not (row.get("hidden") and (row.get("title") or "") == CANONICAL_BOT_CHAT_TITLE)
+            and row.get("title") != CANONICAL_BOT_CHAT_TITLE
             and self._recency(row) < cutoff
         ]
         rows.sort(key=lambda row: row["started_at"])
@@ -466,11 +466,26 @@ class InMemoryMaintenance:
         """Reference limit: stored results are kept whole (session retirement does not compact them here either)."""
         return 0
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
+    def auto_archive_lineage(self, session_id: SessionId, *, idle_before: Optional[float] = None,
+                             exclude_pinned: bool = True) -> bool:
         table = self._rows()
         if session_id not in table:
             return False
-        for sid in self._backend.sessions._lineage_ids(table, session_id):
+        lineage = self._backend.sessions._lineage_ids(table, session_id)
+        if idle_before is not None:
+            if table[session_id]["archived"] or table[session_id]["end_reason"] == END_REASON_COMPRESSION:
+                return False
+            parents = [table[sid]["parent_session_id"] for sid in lineage if table[sid]["compression_fork"]]
+            if len(parents) != len(set(parents)):
+                return False
+            authority = authority_state(self._backend, self._scope).snapshot
+            for sid in lineage:
+                row = table[sid]
+                if row.get("title") == CANONICAL_BOT_CHAT_TITLE or (exclude_pinned and row.get("pinned")):
+                    return False
+                if self._recency(row) >= idle_before or self._guarded(sid) or not self._backend.sessions._ledger_idle(authority, sid):
+                    return False
+        for sid in lineage:
             if sid in table and not table[sid]["archived"]:
                 table[sid].update(archived=True, auto_archived=True)
         return True

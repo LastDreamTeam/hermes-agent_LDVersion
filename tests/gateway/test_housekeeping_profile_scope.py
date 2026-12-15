@@ -132,6 +132,35 @@ def test_multiplexed_auto_archive_tick_sweeps_every_served_profile_store(two_hom
     assert swept == [a / "state.db", b / "state.db"]
 
 
+def test_root_auto_archive_does_not_opt_in_unconfigured_secondary(two_homes):
+    """Two real stores with the same IDs. Only the launch profile opted in to a 30-day archive."""
+    import time
+
+    from agent.secret_scope import set_multiplex_active
+    from persistence.conversation.messages import NewMessage
+
+    a, b = two_homes
+    (a / "config.yaml").write_text(
+        "sessions:\n  auto_archive: true\n  auto_archive_days: 30\n", encoding="utf-8")
+    for home in (a, b):
+        with open_persistence(profile_scope(home=home)) as store:
+            for age in (29, 31):
+                sid = seed_session(store, f"age-{age}", "desktop")
+                store.messages.append(sid, NewMessage(role="user", content="keep", timestamp=time.time() - age * 86400))
+
+    set_multiplex_active(True)
+    try:
+        _run_60_ticks(SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)))
+    finally:
+        set_multiplex_active(False)
+
+    for home in (a, b):
+        with open_persistence(profile_scope(home=home)) as store:
+            assert not session_row(store, "age-29")["archived"]
+            assert bool(session_row(store, "age-31")["auto_archived"]) == (home == a)
+            assert bool(store.state_meta.get("last_auto_archive")) == (home == a)
+
+
 def test_multiplexed_maintenance_tick_prunes_every_served_profile_store(two_homes, monkeypatch):
     """Prune/VACUUM reaches each served profile's OWN state.db, under its OWN ``sessions:`` config.
 

@@ -189,6 +189,29 @@ def test_archive_sessions_archives_matching_tips_and_notifies_each(backend, scop
 # ── run_auto_archive ──────────────────────────────────────────────────────────
 
 
+def test_auto_archive_rechecks_each_tip_when_the_sweep_commits(backend, scope_a, monkeypatch):
+    from tests.fixtures.storage_seed import seed_admission
+
+    store = backend.open(scope_a)
+    ids = ("plain", "pin", "reply", "turn", "compress", "pending")
+    _seed(store, *(_payload(sid, NOW - 31 * DAY) for sid in ids))
+    select = store.maintenance.list_idle_archive_candidates
+
+    def resume_after_scan(*args, **kwargs):
+        candidates = select(*args, **kwargs)
+        assert set(candidates) == set(ids)
+        store.sessions.set_pinned(SessionId("pin"), True)
+        store.messages.append(SessionId("reply"), NewMessage(role="user", content="hello again", timestamp=NOW))
+        assert store.coordination.try_acquire_turn_lease(session_id=SessionId("turn"), holder="turn")
+        assert store.coordination.try_acquire_compression_lock(session_id=SessionId("compress"), holder="compress")
+        seed_admission(store, SessionId("pending"), "queued-input")
+        return candidates
+
+    monkeypatch.setattr(store.maintenance, "list_idle_archive_candidates", resume_after_scan)
+    assert session_retention.run_auto_archive(store, idle_days=30) == {"skipped": False, "archived": 1}
+    assert [sid for sid in ids if store.sessions.get(SessionId(sid)).archived] == ["plain"]
+
+
 def test_run_auto_archive_gates_on_the_interval_and_never_raises(backend, scope_a, caplog, monkeypatch, events):
     store = backend.open(scope_a)
     _seed(store, _payload("s-idle", NOW - 10 * DAY, NOW - 10 * DAY, "done"), _payload("s-fresh", NOW))

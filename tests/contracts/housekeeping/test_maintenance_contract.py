@@ -432,6 +432,29 @@ def test_idle_archive_pinned_and_bot_chat_exemptions(backend, scope_a):
     assert set(store_a.maintenance.list_idle_archive_candidates(0, exclude_pinned=False)) == {pinned, plain}
 
 
+def test_idle_archive_skips_visible_bot_chat_continuation(backend, scope_a):
+    store = backend.open(scope_a)
+    # Compression can move the reserved title to a visible tip. Only intentional archive may retire it.
+    assert store.maintenance.import_sessions([
+        _payload("bot-root", messages=[], ended_at=_BASE + 1, end_reason=END_REASON_COMPRESSION, hidden=1),
+        _payload("bot-tip", parent="bot-root", title=CANONICAL_BOT_CHAT_TITLE, hidden=0),
+    ]).ok
+    assert store.maintenance.list_idle_archive_candidates(0, exclude_pinned=False) == ()
+
+
+@pytest.mark.parametrize("sibling_time", [_BASE, _FAR_FUTURE])
+def test_idle_archive_does_not_hide_a_shared_compression_root(backend, scope_a, sibling_time):
+    store = backend.open(scope_a)
+    # Legacy imports can hold two continuations. Archiving one tip hides their shared root.
+    assert store.maintenance.import_sessions([
+        _payload("shared", messages=[], ended_at=_BASE + 1, end_reason=END_REASON_COMPRESSION),
+        _payload("old", parent="shared"),
+        _payload("sibling", parent="shared", messages=[_msg("user", "another", sibling_time - _BASE)]),
+    ]).ok
+    assert not store.maintenance.auto_archive_lineage(SessionId("old"), idle_before=_BASE + _HOUR)
+    assert not any(_archived(backend, scope_a, sid) for sid in ("shared", "old", "sibling"))
+
+
 def test_idle_archive_lineage_tip_rule_and_provenance(backend, scope_a):
     store_a = backend.open(scope_a)
     root = _live(backend, scope_a, "ai-root")

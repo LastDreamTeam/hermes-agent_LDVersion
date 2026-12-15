@@ -32,8 +32,8 @@ from persistence.housekeeping.maintenance import (
 from .._backend import SQLiteStore, register_repository, translated
 from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
 from ..conversation._store.core import _delete_unreferenced_system_prompts
-from ..conversation._store.retirement import _local_conversations, retire_prunable
-from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
+from ..conversation._store.retirement import _LIVE_LEDGER_SQL, _local_conversations, retire_prunable
+from ..conversation._store.sessions import _LINEAGE_CTE_SQL, _cwd_prefix_clause, _set_lineage_column_in_transaction
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
@@ -649,22 +649,50 @@ class SQLiteSessionMaintenance(SessionPortability):
                 WHERE s.archived = 0
                   AND COALESCE(s.end_reason, '') <> 'compression'
                   {pin_clause}
-                  AND NOT (COALESCE(s.hidden, 0) <> 0 AND COALESCE(s.title, '') = ?)
+                  AND COALESCE(s.title, '') <> ?
                   AND {_LAST_ACTIVE_SQL} < ?
                 ORDER BY s.started_at ASC
                 """, (CANONICAL_BOT_CHAT_TITLE, cutoff))
         return tuple(SessionId(row[0]) for row in rows)
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
+    def auto_archive_lineage(self, session_id: SessionId, *, idle_before: Optional[float] = None,
+                             exclude_pinned: bool = True) -> bool:
+        def archive(conn):
+            if idle_before is not None:
+                # Check the exact lineage we will write. Traversing the global pinned tail for every
+                # candidate would turn a large sweep into a quadratic scan.
+                # An old store may have two continuations of one parent. Hiding the shared root
+                # would also hide the other tip, which this write neither checked nor owns.
+                rows = conn.execute(_LINEAGE_CTE_SQL + f"""
+                    SELECT s.id, s.archived, s.end_reason, s.pinned, s.title, {_LAST_ACTIVE_SQL} AS last_active,
+                           EXISTS (SELECT 1 FROM sessions c JOIN sessions p ON p.id = c.parent_session_id
+                                   WHERE p.id = s.id AND {_CONTINUATION_EDGE_SQL}
+                                     AND c.id NOT IN (SELECT id FROM lineage)) AS sibling
+                    FROM sessions s WHERE s.id IN (SELECT id FROM lineage)
+                    """, (session_id, session_id)).fetchall()
+                for row in rows:
+                    sid = row["id"]
+                    if row["sibling"]:
+                        return False
+                    if sid == session_id and (row["archived"] or row["end_reason"] == "compression"):
+                        return False
+                    if row["title"] == CANONICAL_BOT_CHAT_TITLE or (exclude_pinned and row["pinned"]):
+                        return False
+                    if row["last_active"] is None or row["last_active"] >= idle_before:
+                        return False
+                    if conn.execute(_LIVE_LEDGER_SQL, (sid, sid)).fetchone():
+                        return False
+                if _guarded_ids(holder, conn, (row["id"] for row in rows)):
+                    return False
+            return bool(_set_lineage_column_in_transaction(
+                holder, conn, "archived", session_id, 1,
+                extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END"))
+
         # A row already archived keeps its provenance, so a deliberately archived ancestor is never relabelled
         # as sweep-owned (SQLite evaluates every SET expression against the pre-update row).
         with translated():
             holder = self._store.holder()
-            return bool(holder._execute_write(
-                lambda conn: _set_lineage_column_in_transaction(
-                    holder, conn, "archived", session_id, 1,
-                    extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END")
-            ))
+            return holder._execute_write(archive)
 
     # ── backend heartbeats ────────────────────────────────────────────────
 

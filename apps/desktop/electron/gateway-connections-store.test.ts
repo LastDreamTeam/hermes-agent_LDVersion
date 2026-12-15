@@ -298,7 +298,7 @@ test('the TypeScript normalizer produces the shared fixture the Python twin is h
   })
 })
 
-test('a v1-only user (connection.json, no connections.json) migrates with the token made plain', () => {
+test('a v1-only user (connection.json, no connections.json) migrates with the token made plain', async () => {
   const { root, userData } = scratch()
 
   const v1 = {
@@ -336,7 +336,31 @@ test('a v1-only user (connection.json, no connections.json) migrates with the to
     remoteProfile: 'coder'
   })
   assert.equal(registry.connections.length, 3)
-  assert.equal(fs.statSync(path.join(root, GATEWAY_CONNECTIONS_FILE)).mode & 0o777, 0o600)
+  const migrated = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  if (process.platform === 'win32') {
+    // NTFS exposes an ACL, not Unix permission bits. Migration must preserve the
+    // same owner and access rules as a new file in this user's profile directory.
+    const reference = path.join(root, 'access-reference')
+    fs.writeFileSync(reference, '', { flag: 'wx', mode: 0o600 })
+    const { stdout } = await promisify(execFile)(
+      path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "$ErrorActionPreference='Stop'; " +
+          "[IO.File]::GetAccessControl($env:TEST_MIGRATED).GetSecurityDescriptorSddlForm('Owner, Group, Access') -ceq " +
+          "[IO.File]::GetAccessControl($env:TEST_REFERENCE).GetSecurityDescriptorSddlForm('Owner, Group, Access')"
+      ],
+      {
+        windowsHide: true,
+        env: { ...process.env, TEST_MIGRATED: migrated, TEST_REFERENCE: reference }
+      }
+    )
+    assert.equal(stdout.trim(), 'True', 'migrated registry must retain the profile file ACL')
+  } else {
+    assert.equal(fs.statSync(migrated).mode & 0o777, 0o600)
+  }
   assert.equal(fs.existsSync(path.join(userData, 'connections.json')), false, 'userData is never written')
 })
 

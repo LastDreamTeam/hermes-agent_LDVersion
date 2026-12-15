@@ -12,6 +12,12 @@ LD 版保留原标志的发箍和黑发轮廓，用日系线稿重新描绘五�
 
 图标源文件和首页横幅模板放在 [assets](../../assets)。在仓库根目录运行 `node scripts/generate-icons.mjs` 生成各平台资源，使用 `node scripts/generate-icons.mjs --check` 核对格式与尺寸。安装盘的底图需要单独检查。
 
+## 2026.12.15 更新
+
+- [官方同步点 48e11bbb61](https://github.com/NousResearch/hermes-agent/commit/48e11bbb61befc7fc5bdba5a11c6aaa40d6d15b9) 包含快速输入的窗口捕获修复和桌面请求调度改进。沿用 LD 的群聊读取顺序及日系图标。
+- [收件箱](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/39) 继续展示头像、来源名称和右上角的智能体筛选器。多个别名指向同一后端档案时只计一次，固定窗口和固定 SSH 档案只显示自己的结果。切换连接时清空上一个连接的列表，短暂故障后仍可重试。
+- 同步时[上游收件箱提案 #170051](https://github.com/NousResearch/hermes-agent/pull/170051) 尚未合入官方主线。这里的多智能体收件箱由 LD 维护。
+
 ## 2026.12.14 更新
 
 ### LD 第三版

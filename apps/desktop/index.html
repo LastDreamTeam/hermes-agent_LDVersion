@@ -11,9 +11,10 @@
          assets. -->
     <link rel="preload" as="font" type="font/ttf" href="/src/fonts/Oswald.ttf" crossorigin />
     <link rel="preload" as="font" type="font/ttf" href="/src/fonts/MonaSans.ttf" crossorigin />
-    <link rel="icon" type="image/png" sizes="1024x1024" href="/apple-touch-icon.png" />
-    <link rel="apple-touch-icon" sizes="1024x1024" href="/apple-touch-icon.png" />
-    <link rel="shortcut icon" href="/apple-touch-icon.png" />
+    <!-- Resolve the generated PNG as a build asset so tab and home-screen icons roll with the artwork. -->
+    <link rel="icon" type="image/png" sizes="1024x1024" href="./public/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="1024x1024" href="./public/apple-touch-icon.png" />
+    <link rel="shortcut icon" href="./public/apple-touch-icon.png" />
     <title>Hermes</title>
     <script>
       // Pre-paint the themed background before the app bundle loads. Without

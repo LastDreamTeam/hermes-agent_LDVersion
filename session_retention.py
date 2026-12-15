@@ -136,11 +136,13 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
         # which the watchdog's CPU fallback misreads as a parked deadlock.
         # No-op when the watchdog is not armed; never raises.
         report_startup_progress(900.0, phase="state_db_auto_archive")
-        ids = () if idle_days is None else store.maintenance.list_idle_archive_candidates(idle_days, exclude_pinned=exclude_pinned)
-        for session_id in ids:
-            # Sweep provenance: a later compression/resume of this lineage un-hides it.
-            store.maintenance.auto_archive_lineage(session_id)
-        archived = result["archived"] = len(ids)
+        if idle_days is not None:
+            # The scan is only a shortlist. A chat can wake up, compress or be pinned before its write.
+            cutoff = now - float(idle_days) * 86400
+            for session_id in store.maintenance.list_idle_archive_candidates(idle_days, exclude_pinned=exclude_pinned):
+                if store.maintenance.auto_archive_lineage(session_id, idle_before=cutoff, exclude_pinned=exclude_pinned):
+                    result["archived"] += 1
+        archived = result["archived"]
         # Record even a zero-archive run so we don't re-sweep every call.
         store.state_meta.set("last_auto_archive", str(now))
         if archived > 0:

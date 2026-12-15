@@ -25,6 +25,8 @@ import { formatTimelineRange, formatTimelineTimestamp } from './timestamp'
 import { Thread } from '.'
 
 const requestFreshSession = vi.hoisted(() => vi.fn())
+const newSessionInAgent = vi.hoisted(() => vi.fn())
+const newSessionInProfile = vi.hoisted(() => vi.fn())
 const startManualProviderOAuth = vi.hoisted(() => vi.fn())
 const requestModelMenuToggle = vi.hoisted(() => vi.fn<() => boolean>(() => true))
 const requestComposerSubmit = vi.hoisted(() => vi.fn<(text: string, options?: unknown) => boolean>(() => true))
@@ -45,6 +47,8 @@ vi.mock('@/app/chat/composer/focus', async importOriginal => ({
 
 vi.mock('@/store/profile', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  newSessionInAgent,
+  newSessionInProfile,
   requestFreshSession: () => requestFreshSession()
 }))
 
@@ -69,6 +73,8 @@ stubThreadEnvironment()
 afterEach(() => {
   cleanup()
   requestFreshSession.mockClear()
+  newSessionInAgent.mockClear()
+  newSessionInProfile.mockClear()
   startManualProviderOAuth.mockClear()
   requestModelMenuToggle.mockReset().mockReturnValue(true)
   $displayTimestamps.set(true)
@@ -379,6 +385,52 @@ describe('ownership refusal recovery (#106217)', () => {
     const details = raw.closest<HTMLElement>('[data-slot="aui_error-details"]')
     expect(details).not.toBeNull()
     expect(details!.hidden).toBe(true)
+  })
+})
+
+describe('missing workspace recovery', () => {
+  const missingWorkspace = () =>
+    failedMessage(
+      { code: 'workspace_unavailable', layer: 'gateway', retryable: true },
+      'workspace_unavailable (cwd: /missing)'
+    )
+  const newChat = { name: en.assistant.thread.errorStartNewChatLink }
+
+  it.each(['local', 'gw-b'])(
+    'starts a detached draft on the thread owner at %s without retrying',
+    async connectionId => {
+      const owner = { connectionId, profile: 'shuangzixing' }
+      const onReload = vi.fn(async () => {})
+      render(
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner }}>
+          <Harness assistant={missingWorkspace()} onReload={onReload} />
+        </ComposerScopeProvider>
+      )
+
+      fireEvent.click(await screen.findByRole('button', newChat))
+      expect(newSessionInAgent).toHaveBeenCalledTimes(1)
+      expect(newSessionInAgent).toHaveBeenCalledWith(owner, { workspaceTarget: null })
+      expect(newSessionInProfile).not.toHaveBeenCalled()
+      expect(requestFreshSession).not.toHaveBeenCalled()
+      expect(onReload).not.toHaveBeenCalled()
+    }
+  )
+
+  it('waits for an owner and keeps the profile on a legacy profile-only chat', async () => {
+    const assistant = missingWorkspace()
+    const chat = (profile?: string) => (
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile }}>
+        <Harness assistant={assistant} />
+      </ComposerScopeProvider>
+    )
+    const view = render(chat())
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.queryByRole('button', newChat)).toBeNull()
+    view.rerender(chat('work'))
+    fireEvent.click(await screen.findByRole('button', newChat))
+    expect(newSessionInProfile).toHaveBeenCalledWith('work', { workspaceTarget: null })
+    expect(newSessionInAgent).not.toHaveBeenCalled()
+    expect(requestFreshSession).not.toHaveBeenCalled()
   })
 })
 

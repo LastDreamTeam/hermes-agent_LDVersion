@@ -41,6 +41,7 @@ import {
 } from './gateway'
 import {
   $activeGatewayProfile,
+  $freshSessionRequestOptions,
   $newChatRoute,
   $showAllProfiles,
   ensureGatewayAgent,
@@ -115,6 +116,19 @@ it('re-homes an explicit draft with the selected source, including the return tr
     expect(activeGatewayConnectionId()).toBe(connectionId)
     expect(resolveNewChatOwnerRoute()).toEqual({ connectionId, profile: 'default' })
   }
+})
+
+it('keeps the failing chat owner while detaching only the recovery draft from its workspace', async () => {
+  const owner = { connectionId: 'local', profile: 'shuangzixing' }
+  newSessionInAgent(owner, { workspaceTarget: null })
+  expect(resolveNewChatOwnerRoute()).toEqual(owner)
+  await ensureGatewayAgent(owner.connectionId, owner.profile)
+  expect(resolveNewChatOwnerRoute()).toEqual(owner)
+  expect($freshSessionRequestOptions.get()).toEqual({ workspaceTarget: null })
+
+  newSessionInAgent(owner)
+  await ensureGatewayAgent(owner.connectionId, owner.profile)
+  expect($freshSessionRequestOptions.get()).not.toHaveProperty('workspaceTarget')
 })
 
 it('re-homes a fresh draft when leaving All profiles on the already active source', async () => {

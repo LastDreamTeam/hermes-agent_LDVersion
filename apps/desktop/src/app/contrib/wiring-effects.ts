@@ -61,7 +61,11 @@ export function usePublishRestartPreviewServer(restartPreviewServer: RestartPrev
   }, [restartPreviewServer])
 }
 
-type FreshSessionStarter = (options: { preserveProfileSwitch: true; preserveRoute?: boolean }) => void
+type FreshSessionStarter = (options: {
+  preserveProfileSwitch: true
+  preserveRoute?: boolean
+  workspaceTarget?: null
+}) => void
 
 // A profile switch/create drops to a fresh new-session draft so the
 // previously open session doesn't bleed across contexts. Skip initial value.

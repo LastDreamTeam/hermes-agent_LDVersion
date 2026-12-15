@@ -14,6 +14,8 @@ LD 版保留原标志的发箍和黑发轮廓，用日系线稿重新描绘五�
 
 ## 2026.12.15 更新
 
+- 从「文件夹已不存在」提示新建对话时，沿用当前智能体和连接，放下已失效的目录。原对话保留，修复目录后仍可继续。
+- 自动归档前重新检查整条会话链的最后活动、置顶和执行状态，保护默认对话。各智能体独立使用自己的归档设置，归档不会删除消息。
 - 关于弹窗、首次设置、安装引导、浏览器标签和主屏幕图标现在随图像内容更新地址，避免 CDN 或浏览器继续显示上一个版本。保留原文件供原生窗口使用。构建后可运行 `node apps/desktop/scripts/check-brand-assets.mjs apps/desktop/dist-webapp apps/desktop/dist` 核对两个渲染目录中的引用与图片。
 - [官方同步点 48e11bbb61](https://github.com/NousResearch/hermes-agent/commit/48e11bbb61befc7fc5bdba5a11c6aaa40d6d15b9) 包含快速输入的窗口捕获修复和桌面请求调度改进。沿用 LD 的群聊读取顺序及日系图标。
 - [收件箱](https://github.com/LastDreamTeam/hermes-agent_LDVersion/issues/39) 继续展示头像、来源名称和右上角的智能体筛选器。多个别名指向同一后端档案时只计一次，固定窗口和固定 SSH 档案只显示自己的结果。切换连接时清空上一个连接的列表，短暂故障后仍可重试。

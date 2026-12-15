@@ -356,8 +356,11 @@ class SessionMaintenance(Protocol):
         """Compact one bounded batch of the stored results of live sessions' admissions settled more than ``RETRY_HORIZON_S`` ago, as session retirement compacts a deleted session's, in one write: the final response, outcome flags and usage stay, the turn's transcript copies go. A result ages from the first call after its settlement and an admission that is not settled is never touched. Returns the number compacted; 0 without a write when nothing is due."""
         ...
 
-    def auto_archive_lineage(self, session_id: SessionId) -> bool:
-        """The idle sweep's archive of one match: archive the session's compression lineage in one write, stamping ``auto_archived`` only on rows this call archives. True when the lineage exists."""
+    def auto_archive_lineage(self, session_id: SessionId, *, idle_before: Optional[float] = None,
+                             exclude_pinned: bool = True) -> bool:
+        """Archive the compression lineage in one write, stamping only newly archived rows. A sweep supplies
+        ``idle_before`` (epoch seconds) to recheck tip, inactivity, pins, canonical title and live work at commit.
+        Skip a shared root with multiple compression continuations. Return False if absent or no longer eligible."""
         ...
 
     def import_foreign_history(self, origin: ForeignOrigin, messages: Sequence[ForeignTurn], *, title: str, cwd: Optional[str], profile: str) -> ForeignImportResult:
@@ -393,7 +396,9 @@ class SessionMaintenance(Protocol):
         ...
 
     def list_idle_archive_candidates(self, idle_days: float, *, exclude_pinned: bool = True) -> tuple[SessionId, ...]:
-        """The unarchived lineage tips (``end_reason`` not ``compression``) whose recency is older than ``idle_days``, ordered by ``started_at``; pinned rows and continuations of a pinned segment are left out under ``exclude_pinned``, and the hidden canonical Bot Chat always. A negative ``idle_days`` returns ()."""
+        """Unarchived lineage tips older than ``idle_days``, ordered by ``started_at``; exclude pinned rows and
+        their continuations under ``exclude_pinned``, and the canonical Bot Chat even on visible tips. A negative
+        window returns (). Live work is checked inside the archive write."""
         ...
 
     def export_session(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionExport]:

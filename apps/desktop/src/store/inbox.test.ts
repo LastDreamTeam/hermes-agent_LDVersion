@@ -15,7 +15,9 @@ vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId as activeConnectionId } from '@/store/connections'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { notifySessionsChanged } from '@/store/live-sync'
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -26,6 +28,7 @@ import {
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
+  $inboxSources,
   $inboxUnreadCount,
   _resetInboxForTests,
   type InboxItem,
@@ -58,6 +61,8 @@ function serveList(items: InboxItem[]) {
 }
 
 beforeEach(() => {
+  $connectionsRegistry.set(null)
+  $fleetRoster.set(null)
   $activeConnectionId.set('local')
   $activeGatewayProfile.set('default')
   $profilesByConnection.set(new Map())
@@ -69,6 +74,99 @@ beforeEach(() => {
 })
 
 describe('inbox store', () => {
+  it('deduplicates backend aliases on the selected machine and ignores unserved profiles', async () => {
+    $activeConnectionId.set('remote')
+    $profilesByConnection.set(new Map([['remote', ['alias', 'twin', 'blocked'].map(profile)]]))
+    $fleetRoster.set({
+      sources: [],
+      agents: ['alias', 'twin', 'blocked', 'unknown'].map(name => ({
+        profile: name,
+        connectionId: 'remote',
+        connectionLabel: 'Remote',
+        connectionKind: 'ssh' as const,
+        handle: name,
+        reachable: name !== 'blocked',
+        targetProfile: name === 'alias' || name === 'twin' ? 'owner' : name
+      }))
+    })
+    serveList([item('shared')])
+    await refreshInbox()
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('remote', 'owner', 'inbox.list', { limit: 200 })
+    expect($inboxSources.get()).toMatchObject([{ profile: 'owner', displayProfile: 'alias', unread: 1 }])
+    requestGatewayForAgent.mockResolvedValueOnce({})
+    await markInboxItemRead($inboxItems.get()[0])
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('remote', 'owner', 'inbox.read', {
+      read: true,
+      session_id: 'shared'
+    })
+  })
+
+  it('restricts a fixed SSH connection to its single backend owner and drops a removed connection', async () => {
+    $activeConnectionId.set('ssh-test')
+    $profilesByConnection.set(new Map([['ssh-test', [profile('default'), profile('staff')]]]))
+    const registry = { version: 1, primary: 'ssh-test', secureTokenStorage: true }
+    $connectionsRegistry.set({
+      ...registry,
+      connections: [
+        { id: 'ssh-test', kind: 'ssh', label: 'SSH', tokenPreview: null, tokenSet: false, remoteProfile: 'staff' }
+      ]
+    })
+    serveList([item('only')])
+    const stop = watchInbox()
+    try {
+      await vi.waitFor(() => expect($inboxUnreadCount.get()).toBe(1))
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+      expect(requestGatewayForAgent).toHaveBeenCalledWith('ssh-test', 'staff', 'inbox.list', { limit: 200 })
+      const row = $inboxItems.get()[0]
+      $connectionsRegistry.set({ ...registry, connections: [] })
+      expect($inboxItems.get()).toEqual([])
+      await markInboxItemRead(row)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+    }
+  })
+
+  it('limits a pinned peer to the requested owner and rejects cross-machine pop-outs', async () => {
+    $profilesByConnection.set(new Map([['local', [profile('default'), profile('staff')]]]))
+    try {
+      vi.stubGlobal('window', { location: { search: '?peer=1&profileWindow=1&connectionId=local&profile=staff' } })
+      serveList([item('only')])
+      await refreshInbox()
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+      expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'staff', 'inbox.list', { limit: 200 })
+      vi.stubGlobal('window', { location: { search: '?win=secondary&connectionId=elsewhere&profile=staff' } })
+      await refreshInbox()
+      expect($inboxItems.get()).toEqual([])
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not open the active profile when an authoritative inventory is empty', async () => {
+    $profilesByConnection.set(new Map([['local', []]]))
+    await refreshInbox()
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    expect($inboxLoadError.get()).toBe(true)
+  })
+
+  it('keeps Retry reachable through an outage without exposing the previous connection', async () => {
+    serveList([item('private')])
+    await refreshInbox()
+    $activeConnectionId.set('other')
+    requestGatewayForAgent.mockRejectedValueOnce(new Error('offline'))
+    await refreshInbox()
+    expect($inboxAvailable.get()).toBe(true)
+    expect($inboxItems.get()).toEqual([])
+    expect($inboxLoadError.get()).toBe(true)
+    serveList([item('recovered')])
+    await refreshInbox()
+    expect($inboxItems.get()[0].session_id).toBe('recovered')
+    expect(notify).not.toHaveBeenCalled()
+  })
+
   it('merges only the current connection, and routes a colliding run ID to its actual agent', async () => {
     $profilesByConnection.set(
       new Map([

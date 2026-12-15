@@ -19,7 +19,9 @@ import { atom, batch } from 'nanostores'
 import { INBOX_ROUTE } from '@/app/routes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { $connectionsRegistry, isRemovedConnection, sshRemoteProfile } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { recordIaAction } from '@/store/ia-metrics'
 import {
@@ -32,6 +34,7 @@ import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
+import { isProfilePinnedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 export interface InboxItem {
   session_id: string
@@ -73,6 +76,8 @@ export interface OwnedInboxItem extends InboxItem {
 
 interface InboxSource {
   profile: string
+  /** Desktop name for artwork and labels only. Reads and replies always use profile. */
+  displayProfile: string
   unread: number
   status: 'loading' | 'loaded' | 'failed' | 'unsupported'
 }
@@ -110,36 +115,85 @@ function publish(): void {
   const loaded = boxes.some(box => box.settled !== null)
 
   batch(() => {
-    $inboxSources.set(boxes.map(({ profile, unread, status }) => ({ profile, unread, status })))
+    $inboxSources.set(
+      boxes.map(({ profile, displayProfile, unread, status }) => ({ profile, displayProfile, unread, status }))
+    )
     $inboxItems.set(boxes.flatMap(box => box.items).sort((a, b) => b.delivered_at - a.delivered_at))
     $inboxUnreadCount.set(boxes.reduce((sum, box) => sum + box.unread, 0))
-    $inboxAvailable.set(loaded)
+    // Don't remove the navigation entry during a switch or a retryable outage.
+    if (loaded || !boxes.length || boxes.every(box => box.status === 'unsupported')) {
+      $inboxAvailable.set(loaded)
+    }
     $inboxLoaded.set(loaded)
-    $inboxLoadError.set(!loaded && boxes.length > 0 && boxes.every(box => box.status !== 'loading'))
+    $inboxLoadError.set(!loaded && boxes.every(box => box.status !== 'loading'))
   })
 }
 
-// Bind each read to the roster published for this exact connection. Without
-// a registry source (legacy), retain the single-profile route and never guess.
+/**
+ * Build one route per backend mailbox from this connection's inventory. A
+ * roster alias can narrow the inventory, never add agents from another host.
+ * Normal windows have their own Inbox selector. Explicitly pinned windows
+ * and managed SSH routes must not fan out to neighbouring profiles.
+ */
+function inboxOwners(connectionId: null | string): Map<string, string> {
+  const owners = new Map<string, string>()
+  const route = relayedWindowOwnerRoute()
+  if (isRemovedConnection(connectionId) || (route && route.connectionId !== connectionId)) {
+    return owners
+  }
+  const active = $activeGatewayProfile.get()
+  const pinned = route?.profile ?? (isProfilePinnedWindow() ? windowProfileOverride() || active : null)
+  if (!connectionId) {
+    const profile = pinned ?? active
+    return owners.set(profile, profile)
+  }
+
+  const remote = sshRemoteProfile(connectionId)?.trim()
+  const roster = $profilesByConnection.get().get(connectionId)
+  const agents = new Map(
+    $fleetRoster
+      .get()
+      ?.agents.filter(agent => agent.connectionId === connectionId)
+      .map(agent => [agent.profile, agent])
+  )
+  const names = roster ? roster.map(row => row.name) : [pinned ?? active]
+  for (const name of names) {
+    const alias = name.trim()
+    const agent = agents.get(alias)
+    const profile = remote || agent?.targetProfile?.trim() || alias
+    if (pinned && alias !== pinned && profile !== pinned) {
+      continue
+    }
+    if (!alias || agent?.reachable === false || agents.get(profile)?.reachable === false) {
+      continue
+    }
+    if (!owners.has(profile) || alias === profile) {
+      owners.set(profile, alias)
+    }
+  }
+
+  return owners
+}
+
 function reconcile(): Mailbox[] {
   const connectionId = $activeConnectionId.get() ?? null
-  const roster = connectionId ? $profilesByConnection.get().get(connectionId) : null
-  const profiles = new Set(roster?.length ? roster.map(row => row.name) : [$activeGatewayProfile.get()])
+  const profiles = inboxOwners(connectionId)
   const added: Mailbox[] = []
   const before = mailboxes.size
 
   for (const [name, box] of mailboxes) {
-    if (box.connectionId !== connectionId || !profiles.has(name)) {
+    if (box.connectionId !== connectionId || profiles.get(name) !== box.displayProfile) {
       queued.delete(box)
       mailboxes.delete(name)
     }
   }
 
-  for (const profile of profiles) {
+  for (const [profile, displayProfile] of profiles) {
     if (!mailboxes.has(profile)) {
       const box: Mailbox = {
         connectionId,
         profile,
+        displayProfile,
         items: [],
         unread: 0,
         status: 'loading',
@@ -151,7 +205,7 @@ function reconcile(): Mailbox[] {
     }
   }
 
-  if (added.length || before !== mailboxes.size) {
+  if (added.length || before !== mailboxes.size || !profiles.size) {
     publish()
   }
 
@@ -419,6 +473,8 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     $gatewayState.listen(onScopeOrState),
     $activeGatewayProfile.listen(onRoster),
     $profilesByConnection.listen(onRoster),
+    $connectionsRegistry.listen(onRoster),
+    $fleetRoster.listen(onRoster),
     $activeConnectionId.listen(onScopeOrState),
     $changeEventsAvailable.listen(syncPoll),
     $sessionsChangeTick.listen(onTick)

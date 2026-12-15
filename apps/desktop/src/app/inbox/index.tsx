@@ -22,6 +22,7 @@ import { $activeConnectionId } from '@/store/connections'
 import {
   $inboxItems,
   $inboxLoaded,
+  $inboxLoadError,
   $inboxSources,
   type InboxItem,
   markInboxItemRead,
@@ -101,12 +102,14 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
   const loaded = useStore($inboxLoaded)
   const loading = shown.some(source => source.status === 'loading')
   const failed = shown.filter(source => source.status === 'failed' || source.status === 'unsupported')
-  const loadError = failed.length > 0 && !items.length
+  const loadError = useStore($inboxLoadError) || (failed.length > 0 && !items.length)
+  const displayProfiles = new Map(sources.map(source => [source.profile, source.displayProfile]))
   const label = (profile: string) => {
-    const row = roster?.find(candidate => candidate.name === profile)
-    const title = row ? profileLabel(row) : profile
+    const name = displayProfiles.get(profile) ?? profile
+    const row = roster?.find(candidate => candidate.name === name)
+    const title = row ? profileLabel(row) : name
 
-    return roster?.some(candidate => candidate.name !== profile && profileLabel(candidate) === title)
+    return roster?.some(candidate => candidate.name !== name && profileLabel(candidate) === title)
       ? `${title} (${profile})`
       : title
   }
@@ -257,7 +260,11 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   {multiple && (
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                      <AgentOrb connectionId={item.connectionId} profile={item.profile} size={16} />
+                      <AgentOrb
+                        connectionId={item.connectionId}
+                        profile={displayProfiles.get(item.profile) ?? item.profile}
+                        size={16}
+                      />
                       <span className="truncate">{label(item.profile)}</span>
                     </span>
                   )}

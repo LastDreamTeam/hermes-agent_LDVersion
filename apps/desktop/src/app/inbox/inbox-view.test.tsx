@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { atom } from 'nanostores'
+import { atom, type WritableAtom } from 'nanostores'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import type * as Connections from '@/store/connections'
+import { $activeConnectionId } from '@/store/connections'
 import * as Gateway from '@/store/gateway'
 import { $inboxUnreadCount, _resetInboxForTests } from '@/store/inbox'
+import { $portalAgentPhotos } from '@/store/portal-agent-avatar'
 import { $profilesByConnection } from '@/store/profile'
 import { $sessionResumeRequest } from '@/store/session'
 import { providePortalPresentation } from '@/store/shell-presentation'
@@ -28,8 +30,12 @@ vi.mock('@/store/connections', async importActual => ({
   $activeConnectionId: atom('local')
 }))
 
+const connection = $activeConnectionId as WritableAtom<null | string>
+
 afterEach(() => {
   cleanup()
+  connection.set('local')
+  $portalAgentPhotos.set({})
   providePortalPresentation(atom(false))
   $shellChoice.set(null)
   $profilesByConnection.set(new Map())
@@ -78,6 +84,63 @@ it.each([true, false])(
       read: true
     })
     expect($inboxUnreadCount.get()).toBe(1)
+  }
+)
+
+it.each([true, false])(
+  'distinguishes same-name agents and resets the picker and photos on connection change (redesign=%s)',
+  async redesign => {
+    HTMLElement.prototype.scrollIntoView ??= () => undefined
+    HTMLElement.prototype.hasPointerCapture ??= () => false
+    const roster = [
+      { name: 'default', display_name: 'Reports' },
+      { name: 'work', display_name: 'Reports' }
+    ] as ProfileInfo[]
+    $profilesByConnection.set(
+      new Map([
+        ['local', roster],
+        ['remote', roster]
+      ])
+    )
+    const photos = {
+      default: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+      work: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAC',
+      'remote:work': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAAD'
+    }
+    $portalAgentPhotos.set(photos)
+    // Both profiles and both machines may legitimately report the same run ID.
+    vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (source, profile) => {
+      const unread = source === 'local' || profile === 'work'
+      return {
+        items: [
+          { session_id: 'same', delivered_at: 1_800_000_000, job_name: `${source}-${profile}`, unread, running: false }
+        ],
+        unread_count: Number(unread)
+      }
+    })
+    const picker = () => screen.getByRole('combobox', { name: 'All agents' })
+    const photo = (title: string) =>
+      screen.getByText(title).closest('li')?.querySelector('[data-slot="agent-orb"] img')?.getAttribute('src')
+
+    await renderInbox(redesign)
+    expect(picker().textContent).toContain('All agents · 2 unread')
+    expect(photo('local-default')).toBe(photos.default)
+    expect(photo('local-work')).toBe(photos.work)
+    fireEvent.keyDown(picker(), { key: 'ArrowDown' })
+    expect(await screen.findByRole('option', { name: 'Reports (default) · 1 unread' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('option', { name: 'Reports (work) · 1 unread' }))
+    expect(picker().textContent).toContain('Reports (work) · 1 unread')
+    expect(screen.queryByText('local-default')).toBeNull()
+    expect(photo('local-work')).toBe(photos.work)
+
+    await act(async () => {
+      connection.set('remote')
+    })
+    expect(picker().textContent).toContain('All agents · 1 unread')
+    expect(screen.queryByText('local-work')).toBeNull()
+    expect(screen.getByText('remote-default')).toBeTruthy()
+    expect(photo('remote-default')).toBeUndefined()
+    expect(photo('remote-work')).toBe(photos['remote:work'])
   }
 )
 

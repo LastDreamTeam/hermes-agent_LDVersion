@@ -399,7 +399,7 @@ describe('missing workspace recovery', () => {
   it.each(['local', 'gw-b'])(
     'starts a detached draft on the thread owner at %s without retrying',
     async connectionId => {
-      const owner = { connectionId, profile: 'shuangzixing' }
+      const owner = { connectionId, profile: 'test-agent' }
       const onReload = vi.fn(async () => {})
       render(
         <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner }}>

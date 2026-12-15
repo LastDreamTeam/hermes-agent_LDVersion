@@ -119,7 +119,7 @@ it('re-homes an explicit draft with the selected source, including the return tr
 })
 
 it('keeps the failing chat owner while detaching only the recovery draft from its workspace', async () => {
-  const owner = { connectionId: 'local', profile: 'shuangzixing' }
+  const owner = { connectionId: 'local', profile: 'test-agent' }
   newSessionInAgent(owner, { workspaceTarget: null })
   expect(resolveNewChatOwnerRoute()).toEqual(owner)
   await ensureGatewayAgent(owner.connectionId, owner.profile)

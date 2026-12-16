@@ -19,7 +19,6 @@ from hermes_cli.setup_platforms import _profile_name_from_hermes_home
 from persistence.sqlite.gateway._hosted_store import shared_state_path
 from persistence_assembly import profile_scope
 from terminal_backends.local_pythonpath import _build_hermes_repo_root_aliases
-from tui_gateway import change_watcher
 from tui_gateway.methods_bot_relay import _relay_root
 
 
@@ -52,12 +51,12 @@ def _bot_relay_mailbox(monkeypatch, home, root):
     root, a plain ``profiles/w`` home included."""
     (root / "profiles" / "w" / "sub").mkdir()  # the OS opens <root>/profiles/w/sub/.. only when sub exists
     monkeypatch.setenv("HERMES_HOME", home)
-    monkeypatch.setattr(change_watcher, "_watcher_home", lambda: Path(home))
-    monkeypatch.setattr(change_watcher, "_bot_relay_outbox_seen", 0)
+    from tui_gateway import server
+    monkeypatch.setattr(server, "_hermes_home", home)
     folder = profile_scope(home=Path(home)).profile_dir
     env = relay.enqueue_envelope(folder, target={"connection_id": "c", "profile": "p", "handle": "p"}, message="hi",
                                  sender_profile="w", sender_handle="w")
-    signaled = change_watcher._bot_relay_outbox_sig() is not None
+    signaled = any(path.name == f"{env['id']}.json" for path, _ in server._bot_relay_outbox_sig())
     old = time.time() - relay.STALE_AFTER_SECONDS - 1
     os.utime(relay.relay_root(folder) / relay.OUTBOX_DIR / f"{env['id']}.json", (old, old))
     return (_relay_root().resolve(), signaled, relay.cleanup_bot_relay_artifacts()), (folder, True, 1)

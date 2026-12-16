@@ -471,7 +471,10 @@ async function syncRelayRosters() {
             }
 
             try {
-              await host.requestProfile(connection.route, 'bot_relay.roster.sync', { agents: [] })
+              await host.requestProfile(connection.route, 'bot_relay.roster.sync', {
+                profile: connection.route.targetProfile,
+                agents: []
+              })
 
               return true
             } catch {
@@ -547,9 +550,19 @@ async function syncRelayRosters() {
         }
 
         try {
-          await host.requestProfile(connection.route, 'bot_relay.roster.sync', {
-            agents: others
-          })
+          // requestProfile picks the socket. A multiplexed remote host also
+          // needs the mailbox owner on the wire for sync, drain and reply.
+          const result = await host.requestProfile<{ outbox_pending?: boolean }>(
+            connection.route,
+            'bot_relay.roster.sync',
+            { profile: connection.route.targetProfile, agents: others }
+          )
+
+          // A dropped push must not strand mail once the startup drain ran.
+          if (result?.outbox_pending === true && isCurrent()) {
+            noteRelayOutboxWork({ connectionId: connection.id })
+            scheduleRelayPushDrain()
+          }
         } catch {
           // Older backend without the relay RPCs — skip this connection.
         }
@@ -661,7 +674,7 @@ async function drainRelayOutboxes() {
         const res = await host.requestProfile<{ envelopes?: RelayEnvelope[] }>(
           sender.route,
           'bot_relay.outbox.drain',
-          {}
+          { profile: sender.route.targetProfile }
         )
 
         if (generation !== relay.rosterGeneration) {return}
@@ -881,7 +894,9 @@ async function supportsRelayReceipts(route: ProfileRoute) {
   }
 
   try {
-    const result = await host.requestProfile<{ deliveries?: unknown[] }>(route, 'bot_delivery.list', {})
+    const result = await host.requestProfile<{ deliveries?: unknown[] }>(route, 'bot_delivery.list', {
+      profile: route.targetProfile
+    })
 
     return Array.isArray(result?.deliveries)
   } catch {
@@ -913,6 +928,7 @@ async function deliverRelayEnvelope(
 
     try {
       await host.requestProfile(sender.route, 'bot_relay.reply', {
+        profile: sender.route.targetProfile,
         id: envelopeId,
         ...payload
       })

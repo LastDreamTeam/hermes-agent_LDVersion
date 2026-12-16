@@ -13,12 +13,20 @@ import {
 const mock = vi.hoisted(() => ({
   request: vi.fn(),
   run: vi.fn(),
+  release: vi.fn(),
+  retain: vi.fn(),
+  listeners: new Map<string, (event: unknown) => void>(),
   storage: new Map<string, unknown>(),
   browser: false
 }))
 vi.mock('@hermes/plugin-sdk', () => ({
   host: {
     requestProfile: mock.request,
+    retainProfileSocket: mock.retain,
+    onEvent: (key: string, fn: (event: unknown) => void) => {
+      mock.listeners.set(key, fn)
+      return () => mock.listeners.delete(key)
+    },
     connections: async () => [
       { id: 'local', kind: 'local' },
       { id: 'server', label: 'Gateway', kind: 'remote' },
@@ -37,6 +45,7 @@ vi.mock('./shared', () => ({
   })
 }))
 vi.mock('./desktop-peer-run', () => ({ runDesktopChat: mock.run }))
+vi.mock('./avatar-image', () => ({ normalizeAvatarImage: async () => 'data:image/png;base64,dGh1bWI=' }))
 
 const selected = {
   name: 'Desktop',
@@ -51,25 +60,37 @@ const ops = (op: string) => mock.request.mock.calls.filter(([, method, p]) => me
 let poll: { state: string } = { state: 'ok' }
 let server = 'b'
 let local = 'a'
+let version: number | undefined
 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('window', { hermesDesktop: {}, location: { search: '' } })
   server = 'b'
   local = 'a'
+  version = undefined
+  mock.retain.mockReset().mockReturnValue(mock.release.mockReset())
   poll = { state: 'ok' }
   mock.browser = false
   mock.storage.clear()
   mock.request.mockReset().mockImplementation(async (route, method, p) => {
     if (method === 'profiles.list' && route.connectionId === 'local') {
-      return { install_id: local, profiles: [{ name: 'work' }, { name: 'other' }] }
+      return {
+        install_id: local,
+        profiles: [
+          { name: 'work', display_name: 'Pilot', has_avatar: true },
+          { name: 'other', has_avatar: true }
+        ]
+      }
+    }
+    if (method === 'profiles.get_asset') {
+      return { found: true, data: 'data:image/jpeg;base64,b3JpZ2luYWw=' }
     }
     if (method !== 'desktop.chat' || p.profile !== 'default') {
       throw new Error('Wrong route')
     }
     switch (p.op) {
       case 'identify':
-        return { state: 'ok', install: server }
+        return { state: 'ok', install: server, version }
       case 'enroll':
         return { state: 'ok', device: id, key: 'c'.repeat(64) }
       case 'poll':
@@ -126,6 +147,102 @@ it('forgets a revoked pairing, including across a restart', async () => {
   expect(ops('enroll')).toHaveLength(1)
 })
 
+it('holds the paired route, handles a push immediately and shares only selected bot thumbnails', async () => {
+  version = 2
+  startDesktopSharing()
+  await enroll(selected)
+  await vi.advanceTimersByTimeAsync(2)
+  const notify = mock.listeners.get('desktop.chat.pending')!
+  poll = claim
+  notify({ connectionId: 'unrelated' })
+  await vi.advanceTimersByTimeAsync(2)
+  expect(mock.run).not.toHaveBeenCalled()
+  notify({ connectionId: 'server' })
+  await vi.advanceTimersByTimeAsync(5)
+  expect(mock.run).toHaveBeenCalledOnce()
+  expect(mock.retain).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'server', profile: 'default' }))
+  expect(mock.request.mock.calls.filter(([, m]) => m === 'profiles.get_asset').map(([, , p]) => p.name)).toEqual([
+    'work'
+  ])
+  expect(
+    ops('poll')
+      .map(([, , p]) => p.bots)
+      .filter(Boolean)
+  ).toEqual([[{ profile: 'work', title: 'Pilot', avatar: 'data:image/png;base64,dGh1bWI=' }]])
+  expect(ops('poll').every(([, , p]) => p.version === 2)).toBe(true)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(mock.run).toHaveBeenCalledOnce()
+  stopDesktopSharing()
+  expect(mock.release).toHaveBeenCalledOnce()
+  expect(mock.listeners.size).toBe(0)
+})
+
+it('keeps old gateways on the original poll payload', async () => {
+  startDesktopSharing()
+  await enroll(selected)
+  await vi.advanceTimersByTimeAsync(4100)
+  for (const [, , params] of ops('poll')) {
+    expect(params).not.toHaveProperty('version')
+    expect(params).not.toHaveProperty('bots')
+  }
+})
+
+it('only a new thread can mint a visible session, then only the paired mapping can resume it', async () => {
+  version = 2
+  const thread = 'd'.repeat(32)
+  const send = async (n: number, fresh = false, threadId = thread) => {
+    const message = { ...claim, request: n.toString(16).padStart(32, '0'), thread: threadId, fresh }
+    poll = message
+    mock.listeners.get('desktop.chat.pending')!({ connectionId: 'server' })
+    await vi.advanceTimersByTimeAsync(10)
+  }
+  startDesktopSharing()
+  await enroll(selected)
+  await vi.advanceTimersByTimeAsync(2)
+  await send(1)
+  expect(mock.run).not.toHaveBeenCalled()
+  expect(ops('answer')[0][2]).toMatchObject({ failed: true })
+  mock.run.mockImplementationOnce(async (_route, _id, _text, _live, _check, options) => {
+    options.thread.reserve()
+    options.thread.remember('local-only-session')
+    await options.progress('begin')
+    return 'finished'
+  })
+  await send(2, true)
+  expect(ops('progress')[0][2]).toMatchObject({ device: id, text: 'begin' })
+  expect(ops('answer')[1][2]).toMatchObject({ text: 'finished' })
+  stopDesktopSharing()
+  startDesktopSharing()
+  await vi.advanceTimersByTimeAsync(5)
+  expect(mock.run).toHaveBeenCalledOnce()
+  await send(3)
+  expect(mock.run.mock.calls[1][5].thread).toEqual({ session: 'local-only-session' })
+  await send(4, false, 'local-only-session')
+  expect(mock.run).toHaveBeenCalledTimes(2)
+  expect(JSON.stringify(mock.request.mock.calls)).not.toContain('local-only-session')
+  await unshare()
+  expect(mock.storage.size).toBe(0)
+})
+
+it('does not mint a replacement after losing the create acknowledgement', async () => {
+  version = 2
+  const first = { ...claim, fresh: true, thread: 'e'.repeat(32) }
+  poll = first
+  mock.run.mockImplementationOnce(async (_route, _id, _text, _live, _check, options) => {
+    options.thread.reserve()
+    throw new Error('private local diagnostic')
+  })
+  startDesktopSharing()
+  await enroll(selected)
+  await vi.advanceTimersByTimeAsync(2)
+  const second = { ...first, request: 'f'.repeat(32) }
+  poll = second
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(mock.run).toHaveBeenCalledOnce()
+  expect(ops('answer')[1][2]).toMatchObject({ failed: true })
+  expect(JSON.stringify(mock.request.mock.calls)).not.toContain('private local diagnostic')
+})
+
 it.each(['remote', 'local'])('rejects a replaced %s installation without silently re-pairing', async which => {
   startDesktopSharing()
   await enroll(selected)
@@ -164,6 +281,32 @@ it('will not forward a non-selected target, and reports only the exact selected 
   expect(await mock.run.mock.calls[0][4]()).toBe(false)
   expect(ops('leave')).toHaveLength(1)
 })
+
+it.each(['running', 'done', 'unknown', 'removed'])(
+  'reconciles a missing answer ACK when the request is %s',
+  async state => {
+    const request = mock.request.getMockImplementation()!
+    mock.request.mockImplementation(async (route, method, p) => {
+      if (p.op === 'answer' && ops('answer').length === 1) {
+        throw new Error('network lost')
+      }
+      if (p.op === 'status') {
+        return { state }
+      }
+      return request(route, method, p)
+    })
+    poll = claim
+    startDesktopSharing()
+    await enroll(selected)
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(ops('status')[0][2]).toMatchObject({ request: claim.request, device: id })
+    expect(ops('answer')).toHaveLength(state === 'running' ? 2 : 1)
+    if (state === 'running') {
+      expect(ops('answer')[1][2]).toEqual(ops('answer')[0][2])
+    }
+    expect(mock.run).toHaveBeenCalledOnce()
+  }
+)
 
 it('after a lost ACK the web app only reads the original request', async () => {
   const pending = sendDesktopMessage(id, 'work', 'Hello')

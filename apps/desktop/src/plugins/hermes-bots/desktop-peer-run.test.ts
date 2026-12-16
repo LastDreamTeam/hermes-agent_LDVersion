@@ -3,13 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runDesktopChat } from './desktop-peer-run'
 import type { ProfileRoute } from './types'
 
-const { request, retain, release } = vi.hoisted(() => ({
+const { request, retain, release, listeners } = vi.hoisted(() => ({
   request: vi.fn(),
   retain: vi.fn(),
-  release: vi.fn()
+  release: vi.fn(),
+  listeners: new Map<string, (event: unknown) => void>()
 }))
 
-vi.mock('@hermes/plugin-sdk', () => ({ host: { requestProfile: request, retainProfile: retain } }))
+vi.mock('@hermes/plugin-sdk', () => ({
+  randomUuid: () => 'desktop-owned-request',
+  host: {
+    requestProfile: request,
+    retainProfile: retain,
+    onEvent: (key: string, fn: (event: unknown) => void) => {
+      listeners.set(key, fn)
+      return () => listeners.delete(key)
+    }
+  }
+}))
 vi.mock('./canonical-chat', () => ({ CANONICAL_CHAT_TITLE: 'Bot Chat' }))
 
 const local: ProfileRoute = { connectionId: 'local', mode: 'local', profile: 'pilot', targetProfile: 'pilot' }
@@ -38,6 +49,75 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('local Desktop peer chat', () => {
+  it('creates a visible native side chat once and resumes only the mapped session', async () => {
+    const session = { ...idle, stored_session_id: 'tip', info: { profile_name: 'pilot' } }
+    const remember = vi.fn()
+    const create = { reserve: vi.fn(), remember }
+    request.mockResolvedValueOnce(session).mockResolvedValueOnce(ack).mockResolvedValueOnce(done)
+    await runDesktopChat(local, 'r1', input, active, undefined, { thread: create })
+    expect(request.mock.calls[0][1]).toBe('session.create')
+    expect(request.mock.calls[0][2]).toMatchObject({ source: 'desktop', profile: 'pilot', hidden: false })
+    expect(request.mock.calls[0][2]).not.toHaveProperty('title')
+    expect(create.reserve).toHaveBeenCalledOnce()
+    expect(remember).toHaveBeenCalledWith('tip')
+    request.mockResolvedValueOnce(session).mockResolvedValueOnce(ack).mockResolvedValueOnce(done)
+    await runDesktopChat(local, 'r2', input, active, undefined, { thread: { session: 'tip' } })
+    expect(request.mock.calls[3][1]).toBe('session.resume')
+    expect(request.mock.calls[3][2]).toMatchObject({ session_id: 'tip', omit_messages: true })
+    expect(request.mock.calls.filter(([, m]) => m === 'session.create')).toHaveLength(1)
+  })
+
+  it('checks live authorization before creating a side chat and never adopts an unrelated one', async () => {
+    const thread = { reserve: vi.fn(), remember: vi.fn() }
+    await expect(runDesktopChat(local, 'r1', input, active, async () => false, { thread })).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+    request.mockResolvedValueOnce({ ...idle, info: { profile_name: 'other' } })
+    await expect(runDesktopChat(local, 'r1', input, active, undefined, { thread })).rejects.toThrow()
+    expect(thread.remember).not.toHaveBeenCalled()
+    request.mockRejectedValueOnce(new Error('missing'))
+    await expect(
+      runDesktopChat(local, 'r2', input, active, undefined, { thread: { session: 'tip' } })
+    ).rejects.toThrow()
+    expect(request.mock.calls.map(([, m]) => m)).toEqual(['session.create', 'session.resume'])
+  })
+
+  it('streams only matching stamped answer deltas, never replays a frame, and detaches after the receipt', async () => {
+    vi.useFakeTimers()
+    ready()
+    const progress = vi.fn().mockResolvedValue(undefined)
+    request.mockResolvedValueOnce(ack).mockResolvedValueOnce(ack).mockResolvedValueOnce(done)
+    const answer = runDesktopChat(local, 'r', input, active, undefined, { progress })
+    await vi.advanceTimersByTimeAsync(1)
+    const frame = {
+      session_id: 'tip',
+      admission_id: 'turn',
+      profile: 'pilot',
+      connectionId: 'local',
+      seq: 10,
+      payload: { text: '一' }
+    }
+    const delta = listeners.get('message.delta')!
+    for (const other of [
+      { session_id: 'other' },
+      { profile: 'other' },
+      { connectionId: 'other' },
+      { admission_id: 'other' },
+      { admission_id: undefined },
+      { replayed: true }
+    ]) {
+      delta({ ...frame, ...other })
+    }
+    await vi.advanceTimersByTimeAsync(400)
+    expect(progress).not.toHaveBeenCalled()
+    delta(frame)
+    delta(frame)
+    delta({ ...frame, seq: 11, payload: { text: '二' } })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(progress).toHaveBeenLastCalledWith('一二')
+    await vi.advanceTimersByTimeAsync(600)
+    await expect(answer).resolves.toBe('这次的回复')
+    expect(listeners.size).toBe(0)
+  })
   it('pins the local owner across a compressed chat and returns only the exact completed admission', async () => {
     vi.useFakeTimers()
     ready()
@@ -72,6 +152,17 @@ describe('local Desktop peer chat', () => {
       include_result: true
     })
     expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads only the original admission after a short disconnect', async () => {
+    vi.useFakeTimers()
+    ready()
+    request.mockResolvedValueOnce(ack).mockRejectedValueOnce(new Error('socket closed')).mockResolvedValueOnce(done)
+    const answer = run()
+    await vi.advanceTimersByTimeAsync(1500)
+    await expect(answer).resolves.toBe('这次的回复')
+    expect(request.mock.calls.filter(([, method]) => method === 'prompt.submit')).toHaveLength(1)
+    expect(request.mock.calls[4][2]).toEqual(request.mock.calls[3][2])
   })
 
   it('rejects remote routes, aliases, commands and revoked access before dialing', async () => {

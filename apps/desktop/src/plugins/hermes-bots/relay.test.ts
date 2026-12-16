@@ -394,11 +394,11 @@ describe('relay-route socket retention (#93594)', () => {
     // route, since each profile home holds its own roster; the local source is never polled.
     // Two profiles of one connection are not peers: no profiles.list, nothing pinned.
     expect(calls).toEqual([
-      { connectionId: 'remote-primary', method: 'bot_relay.roster.sync', params: { agents: [] }, route: route('remote-primary', { primary: true }) },
+      { connectionId: 'remote-primary', method: 'bot_relay.roster.sync', params: { profile: 'default', agents: [] }, route: route('remote-primary', { primary: true }) },
       {
         connectionId: 'remote-primary',
         method: 'bot_relay.roster.sync',
-        params: { agents: [] },
+        params: { profile: 'research', agents: [] },
         route: route('remote-primary', { primary: true, profile: 'research' })
       }
     ])
@@ -837,7 +837,7 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(calls).toEqual([
-      expect.objectContaining({ connectionId: 'a', method: 'bot_relay.roster.sync', params: { agents: [] } })
+      expect.objectContaining({ connectionId: 'a', method: 'bot_relay.roster.sync', params: { profile: 'default', agents: [] } })
     ])
 
     await vi.advanceTimersByTimeAsync(60_000)
@@ -860,7 +860,7 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     hostMock.profileRoutes = vi.fn(async () => [route('a')])
     await vi.advanceTimersByTimeAsync(60_000)
     expect(calls).toEqual([
-      expect.objectContaining({ connectionId: 'a', method: 'bot_relay.roster.sync', params: { agents: [] } })
+      expect.objectContaining({ connectionId: 'a', method: 'bot_relay.roster.sync', params: { profile: 'default', agents: [] } })
     ])
 
     stopBotRelay()
@@ -915,11 +915,13 @@ describe('the drain loop wires drain → deliver → reply', () => {
   })
 
   it('drains every sender profile and delivers on the exact target profile', async () => {
-    const ops = { ...route('a'), profile: 'ops', targetProfile: 'ops' }
-    hostMock.profileRoutes = vi.fn(async () => [route('a'), ops, route('b')])
+    const sender = { ...route('a', { profile: 'alias' }), targetProfile: 'writer' }
+    hostMock.profileRoutes = vi.fn(async () => [route('a'), sender, route('b')])
 
     const calls = respondWith(call => {
-      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.route.profile === 'ops' ? [envelope] : [] }}
+      // The remote host's shared socket does not see the renderer's route descriptor.
+      if (call.method === 'profiles.list') {return { profiles: [{ name: 'ops' }] }}
+      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.params.profile === 'writer' ? [envelope] : [] }}
 
       if (call.method === 'bot_relay.deliver') {return {status: 'settled', delivery_id: envelope.id, admission_id: 'admission', reply: 'isolated'}}
 
@@ -929,8 +931,85 @@ describe('the drain loop wires drain → deliver → reply', () => {
     const {startBotRelay, stopBotRelay} = await loadRelay()
     startBotRelay()
     await pushAndSettle()
+    expect(calls.find(call => call.method === 'bot_relay.roster.sync' && call.route.profile === 'alias')?.params).toMatchObject({
+      profile: 'writer', agents: [expect.objectContaining({ connection_id: 'b', profile: 'ops' })]
+    })
     expect(calls.find(call => call.method === 'bot_relay.deliver')?.route).toEqual({...route('b'), profile: 'ops', targetProfile: 'ops'})
-    expect(calls.find(call => call.method === 'bot_relay.reply')?.route).toEqual(ops)
+    expect(calls.find(call => call.method === 'bot_relay.reply')).toMatchObject({
+      route: sender, params: { profile: 'writer', id: envelope.id, reply: 'isolated' }
+    })
+    stopBotRelay()
+  })
+
+  it('keeps both mailbox owners and the original envelope across a lost ACK and a namesake on another host', async () => {
+    const sender = route('a', { profile: 'writer' })
+    const target = route('b', { profile: 'ops' })
+    const namesake = route('c', { profile: 'ops' })
+    let routes = [route('a'), sender, target]
+    hostMock.profileRoutes = vi.fn(async () => routes)
+    let lost = false
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain' && call.params.profile === 'writer') {
+        return { envelopes: [lost ? { ...envelope, target_connection: 'c', message: 'changed' } : envelope] }
+      }
+
+      if (call.method === 'runtime.describe') {return { capabilities: ['durable-admission-v1'] }}
+      if (call.method === 'bot_relay.deliver') {
+        if (!lost) {
+          lost = true
+          throw new Error('lost ACK')
+        }
+
+        return { status: 'settled', delivery_id: envelope.id, admission_id: 'original', reply: 'received' }
+      }
+
+      return {}
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    routes = [route('a'), sender, namesake]
+    await pushAndSettle()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
+
+    routes = [namesake, sender, route('a'), target]
+    await pushAndSettle()
+    const attempts = calls.filter(call => call.method === 'bot_relay.deliver')
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual(attempts[0])
+    expect(attempts[1]).toMatchObject({ route: target, params: { profile: 'ops', id: envelope.id, message: envelope.message } })
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toMatchObject([
+      { route: sender, params: { profile: 'writer', id: envelope.id, reply: 'received' } }
+    ])
+    stopBotRelay()
+  })
+
+  it('recovers a lost outbox push on roster refresh without polling idle connections', async () => {
+    let pending = false
+    const calls = respondWith(call => {
+      if (call.connectionId === 'a' && pending) {
+        if (call.method === 'bot_relay.roster.sync') {return { count: 1, outbox_pending: true }}
+        if (call.method === 'bot_relay.outbox.drain') {
+          pending = false
+
+          return { envelopes: [envelope] }
+        }
+      }
+
+      if (call.method === 'bot_relay.deliver') {return { status: 'settled', delivery_id: envelope.id, admission_id: 'adm', reply: 'received' }}
+
+      return {}
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    calls.length = 0
+    pending = true
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS + RELAY_PUSH_DEBOUNCE_MS + 10)
+    expect(calls.filter(call => call.method === 'bot_relay.outbox.drain').map(call => call.connectionId)).toEqual(['a'])
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(1)
     stopBotRelay()
   })
 
@@ -970,7 +1049,7 @@ describe('the drain loop wires drain → deliver → reply', () => {
     const deliveries = calls.filter(call => call.method === 'bot_relay.deliver')
     expect(deliveries).toHaveLength(3)
     expect(deliveries.every(call => call.params.id === envelope.id)).toBe(true)
-    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({id: envelope.id, reply: 'exact reply'})
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({ profile: 'default', id: envelope.id, reply: 'exact reply' })
     stopBotRelay()
   })
 
@@ -992,7 +1071,7 @@ describe('the drain loop wires drain → deliver → reply', () => {
     startBotRelay()
     await pushAndSettle()
     expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({
-      id: envelope.id, error: 'Bot Chat delivery refused', reason: 'agent_blocked'
+      profile: 'default', id: envelope.id, error: 'Bot Chat delivery refused', reason: 'agent_blocked'
     })
     stopBotRelay()
   })
@@ -1233,7 +1312,7 @@ describe('the roster loop forgets a machine that left', () => {
     await vi.advanceTimersByTimeAsync(60_000)
 
     const syncs = calls.filter(call => call.method === 'bot_relay.roster.sync')
-    expect(syncs).toEqual([expect.objectContaining({ connectionId: 'a', params: { agents: [] } })])
+    expect(syncs).toEqual([expect.objectContaining({ connectionId: 'a', params: { profile: 'default', agents: [] } })])
 
     // Once, not on every tick.
     calls.length = 0
@@ -1286,7 +1365,7 @@ describe('the roster loop forgets a machine that left', () => {
     clearFails = false
     await vi.advanceTimersByTimeAsync(60_000)
     expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toEqual([
-      expect.objectContaining({ connectionId: 'a', params: { agents: [] } })
+      expect.objectContaining({ connectionId: 'a', params: { profile: 'default', agents: [] } })
     ])
 
     // And once it lands it is spent, exactly as before.
@@ -1568,7 +1647,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     state.finished.set(first.id, 'all green')
     await vi.advanceTimersByTimeAsync(MINUTE)
 
-    expect(state.replies).toEqual([{ id: first.id, reply: 'all green' }])
+    expect(state.replies).toEqual([{ profile: 'default', id: first.id, reply: 'all green' }])
     expect(state.turns.get(first.id)).toBe(1)
 
     const asked = state.deliveries()
@@ -1589,7 +1668,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     state.finished.set(first.id, 'all green')
     await vi.advanceTimersByTimeAsync(MINUTE)
 
-    expect(state.replies).toEqual([{ id: first.id, reply: 'all green' }])
+    expect(state.replies).toEqual([{ profile: 'default', id: first.id, reply: 'all green' }])
     stopBotRelay()
   })
 
@@ -1604,7 +1683,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     state.finished.set(second.id, 'quick')
     await vi.advanceTimersByTimeAsync(5000)
 
-    expect(state.replies).toEqual([{ id: second.id, reply: 'quick' }])
+    expect(state.replies).toEqual([{ profile: 'default', id: second.id, reply: 'quick' }])
     stopBotRelay()
   })
 
@@ -1622,7 +1701,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockImplementation(async () => [route('a'), route('b')])
     await vi.advanceTimersByTimeAsync(MINUTE)
 
-    expect(state.replies).toEqual([{ id: first.id, reply: 'still here' }])
+    expect(state.replies).toEqual([{ profile: 'default', id: first.id, reply: 'still here' }])
     stopBotRelay()
   })
 
@@ -1675,7 +1754,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     startBotRelay()
     await vi.advanceTimersByTimeAsync(MINUTE)
 
-    expect(state.replies).toEqual([{ id: first.id, reply: 'done while you were away' }])
+    expect(state.replies).toEqual([{ profile: 'default', id: first.id, reply: 'done while you were away' }])
     expect(state.turns.get(first.id)).toBe(1)
     stopBotRelay()
   })
@@ -1694,7 +1773,7 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockImplementation(async () => [route('a'), route('b')])
     await vi.advanceTimersByTimeAsync(MINUTE)
 
-    expect(state.replies).toEqual([{ id: first.id, reply: 'back' }])
+    expect(state.replies).toEqual([{ profile: 'default', id: first.id, reply: 'back' }])
     stopBotRelay()
   })
 })

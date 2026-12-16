@@ -151,6 +151,15 @@ def write_remote_roster(root: Path | str, rows: Any) -> int:
     return len(cleaned)
 
 
+def sync_remote_roster(root: Path | str, rows: Any) -> dict[str, int | bool]:
+    """Recover a missed push during normal roster refresh, without polling idle sockets."""
+    result: dict[str, int | bool] = {"count": write_remote_roster(root, rows)}
+    # Only hint at unclaimed mail from this profile. A drain still owns every claim.
+    if any((relay_root(root) / OUTBOX_DIR).glob("*.json")):
+        result["outbox_pending"] = True
+    return result
+
+
 def read_remote_roster(root: Path | str) -> list[dict]:
     """The current remote roster (possibly empty). Never raises."""
     try:

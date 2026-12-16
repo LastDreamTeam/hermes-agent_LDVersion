@@ -690,9 +690,9 @@ def relay_operation(connection, operation, params):
     fields = {'roster': {'agents'}, 'outbox': set(), 'reply': {'id', 'reply', 'error', 'reason'}}
     if set(params) - fields[operation]:
         raise AuthorityRefusal('invalid_params')
-    from bots.relay import write_remote_roster, claim_pending_envelopes, write_reply
+    from bots.relay import claim_pending_envelopes, sync_remote_roster, write_reply
     if operation == 'roster':
-        return {'count': write_remote_roster(home, params.get('agents'))}
+        return sync_remote_roster(home, params.get('agents'))
     if operation == 'outbox':
         return {'envelopes': claim_pending_envelopes(home)}
     try:

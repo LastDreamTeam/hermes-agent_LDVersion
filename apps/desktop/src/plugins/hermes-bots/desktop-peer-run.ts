@@ -1,6 +1,7 @@
-import { host } from '@hermes/plugin-sdk'
+import { host, randomUuid } from '@hermes/plugin-sdk'
 
 import { CANONICAL_CHAT_TITLE } from './canonical-chat'
+import { streamPeerAnswer } from './desktop-peer-stream'
 import { retainRouteSocket } from './route-lease'
 import type { ProfileRoute } from './types'
 
@@ -14,13 +15,21 @@ interface ChatRow {
 
 interface Snapshot {
   session_id: string
-  info?: { profile_name?: string }
+  stored_session_id?: string
+  info?: { profile_name?: string; archived?: boolean }
   running: boolean
   queue_held: boolean
   pending: unknown[]
   prompts: unknown[]
   open_requests?: unknown[]
   pending_connection?: unknown
+}
+
+interface DesktopTurn {
+  // A saved mapping is generated and consumed exclusively on the Desktop.
+  // The browser has only a thread handle, never a local session ID.
+  thread?: { session: string } | { reserve(): void; remember(session: string): void }
+  progress?: (text: string) => Promise<void>
 }
 
 interface Receipt {
@@ -65,7 +74,7 @@ async function request<T>(
   }
 }
 
-async function idleChat(route: ProfileRoute, active: () => boolean): Promise<string> {
+async function canonicalId(route: ProfileRoute, active: () => boolean): Promise<string> {
   const list = await request<{ sessions: ChatRow[] }>(
     route,
     'session.list',
@@ -84,14 +93,16 @@ async function idleChat(route: ProfileRoute, active: () => boolean): Promise<str
     throw new Error('请先在本机打开该智能体的默认对话。')
   }
 
-  const chat = await request<Snapshot>(
-    route,
-    'session.resume',
-    { session_id: session, omit_messages: true },
-    '无法连接本机默认对话。'
-  )
-  checkActive(active)
-  if (chat?.session_id !== session || (chat.info?.profile_name && chat.info.profile_name !== route.targetProfile)) {
+  return session
+}
+
+function ensureIdle(chat: Snapshot, route: ProfileRoute, session: string) {
+  if (
+    !session ||
+    chat?.session_id !== session ||
+    chat.info?.archived ||
+    (chat.info?.profile_name && chat.info.profile_name !== route.targetProfile)
+  ) {
     throw new Error('未确认本机智能体的对话归属。')
   }
   if (
@@ -104,7 +115,55 @@ async function idleChat(route: ProfileRoute, active: () => boolean): Promise<str
   ) {
     throw new Error(blocked)
   }
+}
 
+async function verify(active: () => boolean, recheck?: () => Promise<boolean>) {
+  checkActive(active)
+  if (
+    recheck &&
+    (await Promise.resolve()
+      .then(recheck)
+      .catch(() => false)) !== true
+  ) {
+    throw new Error(stopped)
+  }
+  checkActive(active)
+}
+
+async function idleChat(
+  route: ProfileRoute,
+  active: () => boolean,
+  thread: DesktopTurn['thread'],
+  recheck?: () => Promise<boolean>
+): Promise<string> {
+  if (thread && 'reserve' in thread) {
+    await verify(active, recheck)
+    // A titled create can silently adopt a pre-existing local conversation.
+    // Mint an untitled, visible GUI session with a Desktop-generated ID.
+    thread.reserve()
+    const created = await request<Snapshot>(
+      route,
+      'session.create',
+      { source: 'desktop', request_id: randomUuid(), hidden: false, follow_profile_config: true },
+      '未确认新对话是否创建，请在本机检查。'
+    )
+    checkActive(active)
+    ensureIdle(created, route, created.session_id)
+    if (!created.stored_session_id || created.info?.profile_name !== route.targetProfile) {
+      throw new Error('未确认新对话归属。')
+    }
+    thread.remember(created.stored_session_id)
+    return created.session_id
+  }
+  const session = thread ? thread.session : await canonicalId(route, active)
+  const chat = await request<Snapshot>(
+    route,
+    'session.resume',
+    { session_id: session, omit_messages: true },
+    '无法连接本机对话。'
+  )
+  checkActive(active)
+  ensureIdle(chat, route, session)
   return session
 }
 
@@ -124,15 +183,28 @@ async function reply(route: ProfileRoute, session: string, ack: Receipt, active:
   }
 
   const until = Date.now() + WAIT_MS
+  let failures = 0
   while (Date.now() < until) {
     checkActive(active)
-    const receipt = await request<Receipt>(
-      route,
-      'prompt.receipt',
-      { session_id: session, admission_id: admission, include_result: true },
-      noReply,
-      Math.max(1, Math.min(30_000, until - Date.now()))
-    )
+    let receipt: Receipt
+    try {
+      receipt = await request<Receipt>(
+        route,
+        'prompt.receipt',
+        { session_id: session, admission_id: admission, include_result: true },
+        noReply,
+        Math.max(1, Math.min(30_000, until - Date.now()))
+      )
+      failures = 0
+    } catch {
+      // A dropped socket may reconnect to the same authority. Read only the
+      // original admission again, never resubmit the prompt or adopt a new ID.
+      if (++failures > 3) {
+        throw new Error(noReply)
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500 * failures))
+      continue
+    }
     checkActive(active)
     if (
       receipt?.admission_id !== admission ||
@@ -173,7 +245,8 @@ export async function runDesktopChat(
   id: string,
   text: string,
   active: () => boolean,
-  recheck?: () => Promise<boolean>
+  recheck?: () => Promise<boolean>,
+  options: DesktopTurn = {}
 ): Promise<string> {
   const local = { ...route }
 
@@ -208,17 +281,8 @@ export async function runDesktopChat(
     if (!release) {
       throw new Error('无法连接本机 Hermes，请检查本机网关。')
     }
-    const session = await idleChat(local, active)
-    checkActive(active)
-    if (recheck) {
-      const allowed = await Promise.resolve()
-        .then(recheck)
-        .catch(() => false)
-      if (allowed !== true) {
-        throw new Error(stopped)
-      }
-    }
-    checkActive(active)
+    const session = await idleChat(local, active, options.thread, recheck)
+    await verify(active, recheck)
     // One admission only. A lost acknowledgement never authorizes an identityless resend.
     const ack = await request<Receipt>(
       local,
@@ -233,10 +297,17 @@ export async function runDesktopChat(
       uncertain
     )
     checkActive(active)
-    const answer = await reply(local, session, ack, active)
-    checkActive(active)
-
-    return answer
+    const stop =
+      options.progress && ack?.ref?.session_id === session && ack.admission_id && ack.status !== 'terminal'
+        ? streamPeerAnswer(local, session, ack.admission_id, active, options.progress)
+        : undefined
+    try {
+      const answer = await reply(local, session, ack, active)
+      checkActive(active)
+      return answer
+    } finally {
+      stop?.()
+    }
   } finally {
     busy.delete(local.profile)
     try {

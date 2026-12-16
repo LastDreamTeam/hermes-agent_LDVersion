@@ -10,6 +10,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus } from '@/lib/icons'
+import { $sharedBotIndex } from '@/plugins/hermes-bots/desktop-sidebar-index'
 import { $hiddenSidebarAgents, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
@@ -276,6 +277,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   const offers = useNewAgentOffers(props.agents)
   const query = props.query.trim()
   // The badge counts what the section lists: hidden agents live in their own row below it.
+  const sharedCount = useStore($sharedBotIndex).length
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
   // Each machine's row offers New agent; the header stands in while no machine row is on screen.
   // An empty or fully hidden list still needs that entry, or hiding would strand the user. A saved
@@ -310,7 +312,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
             {!rowsShown && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
           </>
         }
-        count={listed}
+        count={listed + sharedCount}
         label={t.simplifiedAgents.agents}
       />
       <div className="portal-section-body">

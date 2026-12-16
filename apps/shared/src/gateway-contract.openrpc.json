@@ -260,7 +260,7 @@
     },
     {
       "name": "bot_relay.roster.sync",
-      "summary": "Replace this gateway's view of agents on other connections; answers the accepted row count.",
+      "summary": "Replace the remote roster and signal unclaimed mail on this profile, if any.",
       "params": [
         {
           "name": "params",
@@ -8215,6 +8215,11 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "outbox_pending": {
+            "default": false,
+            "title": "Outbox Pending",
+            "type": "boolean"
           }
         },
         "required": [
@@ -18182,11 +18187,48 @@
               "leave",
               "poll",
               "answer",
+              "progress",
               "send",
               "status"
             ],
             "title": "Op",
             "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Version"
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread"
+          },
+          "fresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fresh"
           },
           "device": {
             "anyOf": [
@@ -18303,6 +18345,42 @@
           "state": {
             "title": "State",
             "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Version"
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread"
+          },
+          "fresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fresh"
           },
           "install": {
             "anyOf": [
@@ -56438,6 +56516,18 @@
     {
       "name": "cron.changed",
       "summary": "cron/jobs.json moved; refetch the cron list.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "desktop.chat.pending",
+      "summary": "The paired Desktop has a new request. Poll with the device credential to claim it.",
       "params": [
         {
           "name": "payload",

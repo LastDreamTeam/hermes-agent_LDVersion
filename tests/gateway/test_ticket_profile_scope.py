@@ -30,8 +30,12 @@ async def _check_relay_mailboxes(call, host, homes):
 
         envelope = relay.enqueue_envelope(home, target=target, message='hello', sender_profile=name,
                                           sender_handle='sender')
+        pending = await call(host, 'bot_relay.roster.sync', profile=name, agents=[target])
+        assert pending.get('result') == {'count': 1, 'outbox_pending': True}
         drained = await call(host, 'bot_relay.outbox.drain', profile=name)
         assert [row['id'] for row in drained['result']['envelopes']] == [envelope['id']]
+        claimed = await call(host, 'bot_relay.roster.sync', profile=name, agents=[target])
+        assert claimed.get('result') == {'count': 1}
         reply = await call(host, 'bot_relay.reply', profile=name, id=envelope['id'], reply='ack')
         assert reply.get('result') == {'ok': True}, reply
         path = Path(relay.REPLIES_DIR) / (envelope['id'] + '.json')

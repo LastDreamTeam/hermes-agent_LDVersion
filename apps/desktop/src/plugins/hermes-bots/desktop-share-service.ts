@@ -1,6 +1,7 @@
 import { host } from '@hermes/plugin-sdk'
 
 import { runDesktopChat } from './desktop-peer-run'
+import { acceptClaim, forgetPeerState, peerThread } from './desktop-peer-state'
 import { type DesktopPeer, desktopRpc, localRoot } from './desktop-peers'
 import { getPluginCtx, isBrowserBotHost } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
@@ -25,6 +26,12 @@ let timer: ReturnType<typeof setInterval> | undefined
 let pair: Pair | null = null
 let pending = false
 let polling = false
+let wakeAgain = false
+let unsubscribe: (() => void) | undefined
+let releaseSocket: (() => void) | undefined
+let cards: Bots | undefined
+let refreshAt = 0
+let refreshing: Pair | undefined
 let localCheckedUntil = 0
 let state: Status = 'idle'
 const listeners = new Set<() => void>()
@@ -42,6 +49,10 @@ export function sharingStatus() {
 
 function publish(value: Status) {
   state = value
+  if (value === 'idle' || value === 'changed' || value === 'removed' || value === 'offline') {
+    releaseSocket?.()
+    releaseSocket = undefined
+  }
   for (const listener of listeners) {
     listener()
   }
@@ -78,7 +89,8 @@ export async function localBots() {
       profile: String(row.name),
       title: String(row.ui_meta?.['hermes-bots']?.title || row.display_name || row.name)
     }))
-  return { local: res.install_id, bots }
+  const avatars = new Set(res.profiles.filter(row => row.has_avatar).map(row => row.name))
+  return { local: res.install_id, bots, avatars }
 }
 
 export async function gateways() {
@@ -97,7 +109,7 @@ async function identify(gateway: string) {
   if (!result?.install) {
     throw new Error('Gateway unavailable')
   }
-  return result.install
+  return result
 }
 
 export async function enroll(selection: Selection) {
@@ -107,7 +119,7 @@ export async function enroll(selection: Selection) {
   pending = true
   publish('connecting')
   try {
-    const remote = await identify(selection.gateway)
+    const remote = (await identify(selection.gateway))?.install
     const local = await localBots()
     if (
       !timer ||
@@ -123,7 +135,7 @@ export async function enroll(selection: Selection) {
       name: selection.name,
       bots: selection.bots
     })
-    if (!device || !key || !timer) {
+    if (!device || !/^[a-f0-9]{32}$/.test(device) || !key || !timer) {
       throw new Error('Pairing failed')
     }
     const next = { ...selection, remote, device, key }
@@ -145,8 +157,13 @@ export async function enroll(selection: Selection) {
 }
 
 function forget(status: Status) {
+  if (pair) {
+    forgetPeerState(pair.device)
+  }
   pair = null
   localCheckedUntil = 0
+  cards = undefined
+  refreshAt = 0
   getPluginCtx()?.storage.remove(slot)
   publish(status)
 }
@@ -159,7 +176,7 @@ export async function unshare() {
   pending = true
   forget('idle')
   try {
-    if ((await identify(saved.gateway)) !== saved.remote) {
+    if ((await identify(saved.gateway))?.install !== saved.remote) {
       throw new Error('Connection changed')
     }
     await desktopRpc(route(saved.gateway), { op: 'leave', device: saved.device, key: saved.key })
@@ -173,12 +190,58 @@ export async function unshare() {
 
 const active = (saved: Pair) => pair === saved && !!timer && stored()?.key === saved.key
 
-async function dispatch(saved: Pair, claim: Awaited<ReturnType<typeof desktopRpc>>) {
-  const { request, target, text } = claim
+// Only the selected names are read. Re-encode the thumbnail so the original
+// profile image (including e.g. EXIF) never leaves this installation.
+async function thumb(profile: string) {
+  const result = await host.requestProfile<{ data?: string; found?: boolean }>(
+    localRoot,
+    'profiles.get_asset',
+    { profile: 'default', name: profile, asset: 'avatar' },
+    10_000
+  )
+  const data = result.data
+  if (!result.found || !data || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(data)) {
+    return undefined
+  }
+  const { normalizeAvatarImage } = await import('./avatar-image')
+  const image = await normalizeAvatarImage(data, 56)
+  return image !== data && image.startsWith('data:image/png;base64,') && image.length <= 32768 ? image : undefined
+}
+
+async function refreshCards(saved: Pair, inventory: Awaited<ReturnType<typeof localBots>>) {
+  refreshing = saved
+  refreshAt = Date.now() + 300_000
+  try {
+    const next: Bots = []
+    for (const { profile } of saved.bots) {
+      if (!active(saved)) {
+        return
+      }
+      const bot = inventory.bots.find(b => b.profile === profile)
+      if (!bot) {
+        return
+      }
+      const avatar = inventory.avatars.has(profile) ? await thumb(profile).catch(() => undefined) : ''
+      next.push({ ...bot, ...(avatar !== undefined ? { avatar } : {}) })
+    }
+    if (active(saved)) {
+      cards = next
+    }
+  } finally {
+    if (refreshing === saved) {
+      refreshing = undefined
+    }
+  }
+}
+
+async function dispatch(saved: Pair, claim: Awaited<ReturnType<typeof desktopRpc>>, version?: number) {
+  const { request, target, text, thread, fresh } = claim
   if (
     !request ||
     !/^[a-f0-9]{32}$/.test(request) ||
     !target ||
+    (thread != null && (typeof thread !== 'string' || !/^[a-f0-9]{32}$/.test(thread))) ||
+    (fresh === true && !thread) ||
     !text ||
     typeof text !== 'string' ||
     text.length > 16000 ||
@@ -197,28 +260,54 @@ async function dispatch(saved: Pair, claim: Awaited<ReturnType<typeof desktopRpc
     publish('changed')
     return
   }
+  const authorized = async () => active(saved) && (await identify(gateway))?.install === saved.remote && active(saved)
   const check = async () =>
-    active(saved) &&
-    (await identify(gateway)) === saved.remote &&
-    (await desktopRpc(remote, { op: 'status', device, request })).state === 'running'
-  const reply = await runDesktopChat(
-    { ...localRoot, profile: target, targetProfile: target },
-    request,
-    text,
-    () => active(saved),
-    check
-  ).catch(() => null)
-  if (!active(saved) || (await identify(gateway)) !== saved.remote || !active(saved)) {
-    return
+    (await authorized()) && (await desktopRpc(remote, { op: 'status', device, request })).state === 'running'
+  let reply: string | undefined
+  try {
+    if (!acceptClaim(device, request)) {
+      return
+    }
+    reply = await runDesktopChat(
+      { ...localRoot, profile: target, targetProfile: target },
+      request,
+      text,
+      () => active(saved),
+      check,
+      {
+        thread: thread ? peerThread(device, target, thread, fresh === true) : undefined,
+        progress: async partial => {
+          if (version === 2 && (await authorized())) {
+            await desktopRpc(remote, { op: 'progress', device, key, request, text: partial })
+          }
+        }
+      }
+    )
+  } catch {
+    // Only the opaque failure crosses the gateway. Details may contain local data.
   }
-  // Only the result of this admission is returned, never the last message from a different turn.
-  await desktopRpc(remote, {
-    op: 'answer',
-    device,
-    key,
-    request,
-    ...(reply && Array.from(reply).length <= 65536 ? { text: reply } : { failed: true })
-  })
+  // A short gateway outage may lose the final answer or just its ACK. Check
+  // the original request before returning that same result, never run again.
+  for (let attempt = 0; active(saved); attempt++) {
+    try {
+      if (!(await (attempt ? check() : authorized())) || !active(saved)) {
+        return
+      }
+      await desktopRpc(remote, {
+        op: 'answer',
+        device,
+        key,
+        request,
+        ...(reply && Array.from(reply).length <= 65536 ? { text: reply } : { failed: true })
+      })
+      return
+    } catch {
+      if (attempt >= 3) {
+        throw new Error('无法确认网关是否收到回复。')
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)))
+    }
+  }
 }
 
 async function tick() {
@@ -230,8 +319,10 @@ async function tick() {
   try {
     // Reinstalling Hermes can leave Chromium's old user data behind. Never
     // renew the lease from a different home, even on the same Windows PC.
+    let inventory: Awaited<ReturnType<typeof localBots>> | undefined
     if (Date.now() >= localCheckedUntil) {
-      const { local, bots } = await localBots()
+      inventory = await localBots()
+      const { local, bots } = inventory
       if (!active(saved)) {
         return
       }
@@ -245,11 +336,23 @@ async function tick() {
     if (!active(saved)) {
       return
     }
-    if (remote !== saved.remote) {
+    if (remote?.install !== saved.remote) {
       publish('changed')
       return
     }
-    const result = await desktopRpc(route(saved.gateway), { op: 'poll', device: saved.device, key: saved.key })
+    // Keep the same already-authenticated relay route alive between calls.
+    // The four-second lease refresh also recovers a missed push on reconnect.
+    releaseSocket ??= host.retainProfileSocket?.(route(saved.gateway))
+    if (inventory && remote.version === 2 && Date.now() >= refreshAt && refreshing !== saved) {
+      void refreshCards(saved, inventory)
+    }
+    const metadata = cards
+    const result = await desktopRpc(route(saved.gateway), {
+      op: 'poll',
+      device: saved.device,
+      key: saved.key,
+      ...(remote.version === 2 ? { version: 2, ...(metadata ? { bots: metadata } : {}) } : {})
+    })
     if (!active(saved)) {
       return
     }
@@ -260,9 +363,12 @@ async function tick() {
     if (!['ok', 'claimed'].includes(result.state)) {
       throw new Error('Poll rejected')
     }
+    if (metadata === cards) {
+      cards = undefined
+    }
     publish('online')
     if (result.state === 'claimed') {
-      void dispatch(saved, result).catch(() => {
+      void dispatch(saved, result, remote.version).catch(() => {
         if (active(saved)) {
           publish('unconfirmed')
         }
@@ -274,6 +380,10 @@ async function tick() {
     }
   } finally {
     polling = false
+    if (wakeAgain) {
+      wakeAgain = false
+      void tick()
+    }
   }
 }
 
@@ -282,6 +392,16 @@ export function startDesktopSharing() {
     return
   }
   pair = stored()
+  unsubscribe = host.onEvent?.('desktop.chat.pending', event => {
+    if (!pair || (event.connectionId && event.connectionId !== pair.gateway)) {
+      return
+    }
+    if (polling) {
+      wakeAgain = true
+    } else {
+      void tick()
+    }
+  })
   timer = setInterval(() => {
     void tick()
   }, 4000)
@@ -290,6 +410,11 @@ export function startDesktopSharing() {
 }
 
 export function stopDesktopSharing() {
+  unsubscribe?.()
+  unsubscribe = undefined
+  cards = undefined
+  refreshAt = 0
+  wakeAgain = false
   clearInterval(timer)
   timer = undefined
   pair = null

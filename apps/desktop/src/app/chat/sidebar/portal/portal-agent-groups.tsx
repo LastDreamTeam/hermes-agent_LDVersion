@@ -873,7 +873,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
         {botMode && (
           <Suspense fallback={null}>
-            <DesktopPeersView />
+            <DesktopPeersView query={query} />
           </Suspense>
         )}
         {orderedGroups.map(([machineKey, { connectionId, agents: group, total }]) => {

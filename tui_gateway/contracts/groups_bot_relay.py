@@ -619,10 +619,11 @@ class BotRelayRosterSyncParams(ProfileParams):
 
 class BotRelayRosterSyncResult(Result):
     count: int
+    outbox_pending: bool = False
 
 
 method("bot_relay.roster.sync", params=BotRelayRosterSyncParams, result=BotRelayRosterSyncResult,
-       doc="Replace this gateway's view of agents on other connections; answers the accepted row count.")
+       doc="Replace the remote roster and signal unclaimed mail on this profile, if any.")
 
 
 class BotRelayOutboxDrainParams(ProfileParams):

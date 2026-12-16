@@ -93,6 +93,9 @@ process tree on a timeout or when the agent's turn is interrupted.
   the Off setting, other connections and other chats; which commands run is the approvals' call.
 - Requests go only to the app window that turned the setting on: another viewer of the same chat
   (the web dashboard, a second window) never receives them and cannot answer them.
+- Only a local conversation can use the connected computer. Opening a messaging channel, group or
+  direct message in Desktop does not give its participants access. If you hand a local conversation
+  off to a messaging platform, its existing computer access ends, including for delegated work.
 - If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a
   clear "not connected" error; nothing falls back to running on the agent's machine.
 - Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as

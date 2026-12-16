@@ -25,6 +25,7 @@ from tui_gateway.transport import FanoutTransport
 class _SidecarOwner:
     """The route-table owner for sidecar sessions (no live-session table: viewers are noted directly)."""
 
+    is_device_sidecar = True
     profile_id = "tui-gateway-sidecar"
     sessions: Mapping[str, Any] = MappingProxyType({})
 

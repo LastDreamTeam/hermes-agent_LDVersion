@@ -805,3 +805,86 @@ async def test_a_session_created_while_off_never_gets_the_device(device_chat, tm
         assert user_device_bridge.turn_device(_turn(chat)) is not None  # the earlier chat keeps it, withdrawn
     finally:
         await _close(chat)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["telegram", "slack", "api_server", None])
+async def test_opening_a_nonlocal_conversation_never_offers_the_viewers_device(device_chat, platform):
+    from gateway import user_device_bridge as bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        authority, sid = chat.authority, chat.session_id
+        bridge.release_session_devices(authority, [sid])
+        live = authority.sessions[sid]
+        live.source = SessionSource(Platform(platform), "room") if platform else None  # read-only history
+        bridge.note_connection(authority, sid, chat.client)
+        assert bridge.session_route(authority, sid) is None  # including the attached-viewer fallback
+        assert bridge.turn_device(_turn(chat)) is None
+        assert bridge.bind_turn(_turn(chat)) is None
+        assert not chat.client.requests()
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_handoff_retires_the_original_desktop_route_and_background_grants(device_chat):
+    from gateway import user_device_bridge as bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.user_device.routes import DeviceRequestError, route_for_env_key, set_env_route
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        authority, sid = chat.authority, chat.session_id
+        turn = _turn(chat)
+        route = bridge.session_route(authority, sid)
+        bridge.note_connection(authority, sid, SimpleNamespace())  # a Webapp viewer of the local chat
+        assert bridge.turn_device(turn) == route.descriptor and route.connected()
+        route.grants.keep_session("session-grant", 300)
+        route.grants.keep_for_background("background-grant")
+        set_env_route(sid, route)
+        follow_hand_off(authority, SessionSource(Platform.TELEGRAM, "room"), "telegram:room", sid, sid)
+
+        # A retained device environment can call this route without going through session_route.
+        with pytest.raises(DeviceRequestError, match="cannot use"):
+            route.request("device.authorize", {}, timeout=1)
+        assert route.withdrawn and route.grants.standing() is None
+        assert route_for_env_key(sid) is None
+        assert bridge.turn_device(turn) is None
+        assert bridge.bind_turn(turn) is None
+        assert bridge.session_route(authority, sid) is None
+        assert not chat.client.requests()
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_handoff_discards_a_device_answer_already_in_flight(device_chat, monkeypatch):
+    from gateway import user_device_bridge as bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.user_device.routes import DeviceRequestError
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        authority, sid = chat.authority, chat.session_id
+        route = bridge.session_route(authority, sid)
+
+        def reply_after_handoff(*args, cancelled, **kwargs):
+            assert not cancelled()
+            follow_hand_off(authority, SessionSource(Platform.SLACK, "room"), "slack:room", sid, sid)
+            assert cancelled()
+            return {"grant": "late-grant", "scope": "session"}, None
+
+        monkeypatch.setattr(bridge, "ask_transport", reply_after_handoff)
+        with pytest.raises(DeviceRequestError, match="no longer"):
+            route.request("device.authorize", {}, timeout=1)
+        assert route.withdrawn and not route.connected()
+        assert route.grants.standing() is None
+    finally:
+        await _close(chat)

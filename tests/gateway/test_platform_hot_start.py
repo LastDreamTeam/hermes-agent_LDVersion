@@ -1126,19 +1126,32 @@ def test_a_value_edited_while_the_gateway_boots_restarts_the_adapter_built_befor
     from gateway.run_platform_reconcile import _credential_print
     runner._primary_credential_print = _credential_print(tmp_path)  # no credential change: no plugin recovery
     runner._running = True
-    retired, started = [], []
+    # Exercise the real hot-start loop: a live adapter is retired only after
+    # its replacement is prepared. Stub the Slack boundary, not the loop.
+    order = []
+    replacement = types.SimpleNamespace(send_path_degraded=False)
+
+    async def _build(platform, cfg):
+        order.append(("build", platform))
+        replacement.platform = platform
+        replacement.config = cfg
+        return replacement
 
     async def _retire(platform):
-        retired.append(platform)
+        order.append(("retire", platform))
         runner.adapters.pop(platform, None)
 
-    async def _hot_start(items):
-        started.extend(platform for platform, *_rest in items)
+    async def _connect(adapter, platform):
+        order.append(("connect", platform))
+        return adapter is replacement
 
+    runner._create_adapter_off_loop_deps = _build
     runner._retire_primary_platform = _retire
-    runner._hot_start_primary_platforms = _hot_start
+    runner._wire_adapter_handlers = lambda adapter: order.append(("wire", adapter.platform))
+    runner._connect_initial_adapter_with_timeout = _connect
     asyncio.run(runner._reconcile_primary_platforms_if_changed(reason="watcher"))
-    assert retired == [Platform.SLACK] and started == [Platform.SLACK]
+    assert order == [(step, Platform.SLACK) for step in ("build", "retire", "wire", "connect")]
+    assert runner.adapters[Platform.SLACK] is replacement
 
 
 def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):

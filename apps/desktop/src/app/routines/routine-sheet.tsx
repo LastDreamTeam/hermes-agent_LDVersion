@@ -36,6 +36,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 
+import { localizedBlueprint } from '../cron/blueprint-copy'
 import { jobIsScriptOnly } from '../cron/cron-job-model'
 
 import {
@@ -236,7 +237,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   const pickTemplate = (picked: AutomationBlueprint) => {
     setTemplate(picked)
-    setDraft(current => draftFromTemplate(picked, current))
+    setDraft(current => draftFromTemplate(localizedBlueprint(picked, locale), current))
   }
 
   // The sheet can be replaced without a page or profile switch. Its exit animation keeps this body alive.
@@ -354,7 +355,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           )}
           {template && (
             <p className="routines-field-note">
-              {copy.fromTemplate(template.title)}{' '}
+              {copy.fromTemplate(localizedBlueprint(template, locale).title)}{' '}
               <Button onClick={() => setTemplate(null)} size="inline" type="button" variant="textStrong">
                 {copy.actions.change}
               </Button>

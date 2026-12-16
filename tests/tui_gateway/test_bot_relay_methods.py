@@ -310,7 +310,10 @@ def test_gateway_relays_through_the_mailbox_message_agent_uses(tmp_path, monkeyp
               "connection_label": "", "title": "", "description": ""}
     assert _result(srv._methods["bot_relay.roster.sync"](1, {"agents": [target]})) == {"count": 1}
     assert json.loads(message_agent_tool(target="scout", message="m", agent=agent)) == {"status": "queued"}
+    pending = _result(srv._methods["bot_relay.roster.sync"](1, {"agents": [target]}))
+    assert pending == {"count": 1, "outbox_pending": True}
     drained = _result(srv._methods["bot_relay.outbox.drain"](2, {}))
+    assert _result(srv._methods["bot_relay.roster.sync"](1, {"agents": [target]})) == {"count": 1}
     assert [e["target_profile"] for e in drained["envelopes"]] == ["scout"]
     env_id = drained["envelopes"][0]["id"]
     _result(srv._methods["bot_relay.reply"](3, {"id": env_id, "reply": "done"}))

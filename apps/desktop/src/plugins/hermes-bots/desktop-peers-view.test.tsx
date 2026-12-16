@@ -1,7 +1,11 @@
+import { host } from '@hermes/plugin-sdk'
 import type * as Sdk from '@hermes/plugin-sdk'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { updateChannels } from './desktop-chat-store'
+import { dismissMissingDesktops } from './desktop-chat-workspace'
+import type * as Peers from './desktop-peers'
 import type { DesktopPeer } from './desktop-peers'
 import { DesktopPeersView } from './desktop-peers-view'
 import type * as Shared from './shared'
@@ -13,7 +17,7 @@ const api = vi.hoisted(() => ({
 }))
 const mode = vi.hoisted(() => ({ browser: true, locale: 'en' }))
 
-vi.mock('./desktop-peers', () => api)
+vi.mock('./desktop-peers', async original => ({ ...(await original<typeof Peers>()), ...api }))
 vi.mock('./desktop-sharing', () => ({ DesktopSharing: () => <span>Native sharing</span> }))
 vi.mock('./shared', async original => ({
   ...(await original<typeof Shared>()),
@@ -39,10 +43,30 @@ const draft = (value: string) => fireEvent.change(input(), { target: { value } }
 
 async function expand() {
   render(<DesktopPeersView />)
-  fireEvent.click(await screen.findByRole('button', { name: /Connected desktops/ }))
+  await screen.findAllByRole('button', { name: /^Artist · Studio/ })
 }
 
 beforeEach(() => {
+  let main: ReturnType<typeof render> | undefined
+  const tabs = new Map<string, () => void>()
+  vi.spyOn(host, 'openWorkspace').mockImplementation((key, options) => {
+    const show = () => {
+      const Content = options.render
+      const content = <Content key={key} />
+      if (main) {
+        main.rerender(content)
+      } else {
+        main = render(content)
+      }
+    }
+    tabs.set('plugin-workspace:' + key, show)
+    show()
+    return () => {
+      tabs.delete('plugin-workspace:' + key)
+      options.onClose?.()
+    }
+  })
+  vi.spyOn(host, 'revealPane').mockImplementation(id => tabs.get(id)?.())
   mode.browser = true
   mode.locale = 'en'
   api.listDesktops.mockResolvedValue([station])
@@ -50,6 +74,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  updateChannels([])
+  dismissMissingDesktops()
+  vi.restoreAllMocks()
   vi.useRealTimers()
   vi.resetAllMocks()
 })
@@ -100,7 +127,7 @@ it('mounts in the actual portal agent list once Bot Mode has loaded, even withou
     act(() => {
       $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' } })
     })
-    expect(await screen.findByRole('button', { name: /Connected desktops/ })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: /Artist · Studio/ })).toBeTruthy()
     expect(api.listDesktops).toHaveBeenCalledOnce()
   } finally {
     cleanup()
@@ -116,9 +143,10 @@ it('shows last seen in Chinese, suspends sending when disconnected and recovers 
   await act(async () => {
     view = render(<DesktopPeersView />)
   })
-  fireEvent.click(button(/已连接的桌面/))
-  expect(screen.getByText('离线')).toBeTruthy()
+  fireEvent.click(button('Studio · 离线'))
+  expect(screen.getByRole('button', { name: 'Studio · 离线' })).toBeTruthy()
   expect(screen.getByText(/上次在线/).textContent).toContain('2026')
+  fireEvent.click(button('Studio · 离线'))
   fireEvent.click(button('Artist · Studio'))
   draft('你好')
   fireEvent.keyDown(input(), { key: 'Enter' })
@@ -161,8 +189,12 @@ it('guards IME and Shift+Enter, routes a single turn to the selected desktop and
   fireEvent.keyDown(input(), { key: 'Enter' })
   fireEvent.keyDown(input(), { key: 'Enter' })
   expect(api.sendDesktopMessage).toHaveBeenCalledOnce()
-  expect(api.sendDesktopMessage).toHaveBeenCalledWith(other.id, 'art', 'first\nsecond')
-  fireEvent.keyDown(input(), { key: 'Escape' })
+  expect(api.sendDesktopMessage).toHaveBeenCalledWith(
+    other.id,
+    'art',
+    'first\nsecond',
+    expect.objectContaining({ resume: false })
+  )
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   fireEvent.click(button('Artist · Studio · 111111'))
@@ -173,7 +205,6 @@ it('guards IME and Shift+Enter, routes a single turn to the selected desktop and
   })
   expect(input().value).toBe('private')
   expect(screen.queryByText('Only for station 2')).toBeNull()
-  fireEvent.keyDown(input(), { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   fireEvent.click(button('Artist · Studio · 222222'))
   expect(screen.getByText('Only for station 2')).toBeTruthy()
@@ -211,11 +242,13 @@ it('confirms removal of the precise desktop and describes reauthorization', asyn
   api.listDesktops.mockResolvedValue([station, other])
   api.removeDesktop.mockResolvedValue(undefined)
   await expand()
+  fireEvent.click(button('Studio · 222222 · Online'))
   fireEvent.click(button('Remove desktop · Studio · 222222'))
   expect(screen.getByText(/authorizing it again/)).toBeTruthy()
   expect(api.removeDesktop).not.toHaveBeenCalled()
   fireEvent.click(button('Cancel'))
   expect(api.removeDesktop).not.toHaveBeenCalled()
+  fireEvent.click(button('Studio · 222222 · Online'))
   fireEvent.click(button('Remove desktop · Studio · 222222'))
   fireEvent.click(button('Remove'))
   await waitFor(() => expect(api.removeDesktop).toHaveBeenCalledWith(other.id))
@@ -234,7 +267,7 @@ it('does not resurrect a removed desktop from a poll issued before removal', asy
   await act(async () => {
     render(<DesktopPeersView />)
   })
-  fireEvent.click(button(/Connected desktops/))
+  fireEvent.click(button('Studio · Online'))
   await act(async () => {
     await vi.advanceTimersByTimeAsync(15_000)
   })
@@ -246,4 +279,36 @@ it('does not resurrect a removed desktop from a poll issued before removal', asy
     finish([station])
   })
   expect(screen.queryByRole('region')).toBeNull()
+})
+
+it('keeps the canonical chat, a fresh side chat and its subsequent turns distinct without a modal', async () => {
+  api.listDesktops.mockResolvedValue([{ ...station, version: 2 }])
+  api.sendDesktopMessage.mockResolvedValue('Answer')
+  await expand()
+  fireEvent.click(button('New chat · Artist · Studio'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  draft('new thread')
+  fireEvent.click(button('Send'))
+  await screen.findByText('Answer')
+  const thread = expect.stringMatching(/^[a-f0-9]{32}$/)
+  expect(api.sendDesktopMessage).toHaveBeenLastCalledWith(
+    station.id,
+    'art',
+    'new thread',
+    expect.objectContaining({ thread, fresh: true })
+  )
+  fireEvent.click(button('Artist · Studio'))
+  expect(screen.queryByText('Answer')).toBeNull()
+  fireEvent.click(button('new thread'))
+  expect(screen.getByText('Answer')).toBeTruthy()
+  draft('and again')
+  fireEvent.click(button('Send'))
+  await waitFor(() => expect(screen.getAllByText('Answer')).toHaveLength(2))
+  const sent = api.sendDesktopMessage.mock.calls as unknown as [
+    string,
+    string,
+    string,
+    { thread: string; fresh: boolean }
+  ][]
+  expect(sent[1][3]).toEqual(expect.objectContaining({ thread: sent[0][3].thread, fresh: false }))
 })

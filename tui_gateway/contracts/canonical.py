@@ -25,7 +25,10 @@ from .registry import canonical_method, canonical_namespace, method
 
 
 class DesktopChatParams(ProfileParams):
-    op: Literal["identify", "list", "enroll", "remove", "leave", "poll", "answer", "send", "status"]
+    op: Literal["identify", "list", "enroll", "remove", "leave", "poll", "answer", "progress", "send", "status"]
+    version: int | None = None
+    thread: str | None = None
+    fresh: bool | None = None
     device: str | None = None
     key: str | None = None
     name: str | None = None
@@ -38,6 +41,9 @@ class DesktopChatParams(ProfileParams):
 
 class DesktopChatResult(Result):
     state: str
+    version: int | None = None
+    thread: str | None = None
+    fresh: bool | None = None
     install: str | None = None
     peers: list[dict[str, JsonValue]] | None = None
     device: str | None = None

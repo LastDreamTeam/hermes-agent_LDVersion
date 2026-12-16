@@ -278,7 +278,7 @@ def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], 
         _write_skin_frame(host_scoped, _skin_payload_for_profile(payload, profile))
 
 
-def _served_skin_roots() -> list[Path]:
+def _served_watcher_roots() -> list[Path]:
     """Every home this process serves, launch home first: the gateway runner's served profiles (a
     multiplexed gateway knows them from startup, before any RPC names one) and the homes a legacy RPC
     reached (``_served_profile_homes`` fills lazily, in ``_profile_home``). Paths only, deduplicated by
@@ -317,7 +317,7 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     launch_resolved = _resolve_path_cached(launch)
     open_tabs = _skin_transports()[1]  # this socket registers after its ready
     served: dict[str, dict] = {}
-    for root in _served_skin_roots():
+    for root in _served_watcher_roots():
         resolved = _resolve_path_cached(root)
         with contextlib.suppress(Exception):
             # The launch home's baseline is _last_skin_sig.
@@ -368,7 +368,7 @@ def _broadcast_skin_if_changed() -> None:
             _deliver_skin(launch, resolve_skin(), transports, launch)
 
     # Secondary homes: each profile-bound peer's, plus every served sibling for host-scoped peers.
-    roots = _served_skin_roots()
+    roots = _served_watcher_roots()
     homes = [Path(home) for home in by_home] + (roots if host_scoped else [])
     secondary: dict[Path, str] = {}
     for home in homes:
@@ -746,28 +746,27 @@ def _pairing_roots(home: Path) -> list:
     return roots
 
 
-# Newest outbox-envelope mtime EVER seen (monotone): a drain empties the outbox,
-# and falling back to None would fire a spurious pending event after every drain.
-_bot_relay_outbox_seen = 0
+def _bot_relay_outbox_sig() -> frozenset[tuple[Path, int]]:
+    """Agent processes enqueue in the sender profile, not necessarily the launch home.
 
-
-def _bot_relay_outbox_sig():
-    """Newest mtime across pending bot-relay outbox envelopes (monotone). Written by the AGENT
-    process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
-
-    Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
-    a different process that never touches this gateway's transports — so the files are the only shared
-    signal, exactly like the pairing store. See #92760, #93091.
+    Keep only pending files. A gateway-wide high-water mark can swallow mail
+    from another filesystem or two envelopes written in the same clock tick.
     """
-    global _bot_relay_outbox_seen
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
     from bots.relay import OUTBOX_DIR, relay_root
-    with contextlib.suppress(OSError):
-        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
-            if entry.name.endswith(".json"):
-                _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
-    return _bot_relay_outbox_seen or None
+    pending = set()
+    for home in _served_watcher_roots():
+        with contextlib.suppress(OSError):
+            for entry in (relay_root(home) / OUTBOX_DIR).iterdir():
+                if entry.name.endswith(".json") and (mtime := _watcher_mtime_ns(entry)) is not None:
+                    pending.add((entry, mtime))
+    return frozenset(pending)
+
+
+def _bot_relay_pending_payload(previous, current) -> dict | None:
+    # Drains only remove files. Neither filenames nor profiles belong in a global event.
+    return None if current.issubset(previous) else {}
 
 
 def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
@@ -932,7 +931,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     # A stale /model open revalidates the manifest off-thread; an open picker re-reads model.options on this.
     "model_catalog.changed": (2.0, _model_catalog_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
-    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
+    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict, _bot_relay_pending_payload),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
     # Its payload names what moved: an optional 4th slot, ``fn(previous broadcast signature, current one)``.
     "groups.changed": (0.5, _groups_sig, dict, _groups_changed_payload)}

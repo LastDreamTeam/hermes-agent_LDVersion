@@ -26,7 +26,6 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_change_sigs", {})
     monkeypatch.setattr(server, "_change_checked_at", {})
     monkeypatch.setattr(server, "_change_broadcast_at", {})
-    monkeypatch.setattr(server, "_bot_relay_outbox_seen", 0)
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
     server._reset_change_notice_state()
@@ -463,8 +462,42 @@ def test_enqueued_envelope_broadcasts_outbox_pending(watcher_home):
     assert ("bot_relay.outbox.pending", {}) in events
 
 
+@pytest.mark.parametrize("multiplexed", [True, False])
+def test_served_profile_outbox_signals_even_with_an_older_mtime(watcher_home, monkeypatch, multiplexed):
+    """A named sender's mailbox must wake Desktop independently of the launch home."""
+    from types import SimpleNamespace
+
+    from gateway import run_api
+
+    home, events = watcher_home
+    sibling = home / "profiles" / "ops"
+    unserved = home / "profiles" / "unserved"
+    runner = SimpleNamespace(_served_profile_homes={"ops": sibling} if multiplexed else {})
+    monkeypatch.setattr(run_api, "_ACTIVE_RUNNER", runner)
+    monkeypatch.setattr(server, "_served_profile_homes", set() if multiplexed else {sibling})
+
+    def enqueue(root):
+        path = root / "bot_relay" / "outbox" / ("a" * 32 + ".json")
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        return path
+
+    first = enqueue(home)
+    server._broadcast_watched_changes(now=0.0)
+    enqueue(unserved)
+    server._broadcast_watched_changes(now=10.0)
+    assert not _event_payloads(events, "bot_relay.outbox.pending")
+    pending = enqueue(sibling)
+    earlier = first.stat().st_mtime_ns - 1_000_000_000
+    os.utime(pending, ns=(earlier, earlier))
+    server._broadcast_watched_changes(now=20.0)
+    pending.unlink()
+    server._broadcast_watched_changes(now=30.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+
+
 def test_drained_outbox_does_not_rebroadcast_pending(watcher_home):
-    """Signature is monotone: a drain empties outbox/ (rename → claimed/), and
+    """A drain empties outbox/ (rename → claimed/), and
     that emptying must NOT look like a change — only new envelopes fire."""
     home, events = watcher_home
     outbox = home / "bot_relay" / "outbox"
@@ -481,8 +514,7 @@ def test_drained_outbox_does_not_rebroadcast_pending(watcher_home):
 
 
 def test_new_envelope_after_drain_fires_pending_again(watcher_home):
-    """The other half of the monotone contract: the watermark must not eat
-    GENUINELY new envelopes. write → drain → write-newer fires twice."""
+    """A write → drain → write-newer sequence fires twice."""
     home, events = watcher_home
     outbox = home / "bot_relay" / "outbox"
     outbox.mkdir(parents=True)

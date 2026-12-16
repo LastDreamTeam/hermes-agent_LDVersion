@@ -959,6 +959,8 @@ event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch 
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
+event("desktop.chat.pending", ChangeSignalPayload,
+      doc="The paired Desktop has a new request. Poll with the device credential to claim it.")
 event("model_catalog.changed", ChangeSignalPayload,
       doc="A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.")
 

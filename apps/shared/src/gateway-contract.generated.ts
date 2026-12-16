@@ -2026,6 +2026,7 @@ export interface RelayAgentRow {
 }
 export interface BotRelayRosterSyncResult {
   count: number
+  outbox_pending?: boolean
 }
 export interface BotRelayOutboxDrainParams {
   profile?: string | null
@@ -5119,7 +5120,10 @@ export interface CanonicalShellExecParams {
 }
 export interface DesktopChatParams {
   profile?: string | null
-  op: 'identify' | 'list' | 'enroll' | 'remove' | 'leave' | 'poll' | 'answer' | 'send' | 'status'
+  op: 'identify' | 'list' | 'enroll' | 'remove' | 'leave' | 'poll' | 'answer' | 'progress' | 'send' | 'status'
+  version?: number | null
+  thread?: string | null
+  fresh?: boolean | null
   device?: string | null
   key?: string | null
   name?: string | null
@@ -5131,6 +5135,9 @@ export interface DesktopChatParams {
 }
 export interface DesktopChatResult {
   state: string
+  version?: number | null
+  thread?: string | null
+  fresh?: boolean | null
   install?: string | null
   peers?: Record<string, unknown>[] | null
   device?: string | null
@@ -6948,7 +6955,7 @@ export interface RpcMethods {
   'bot_relay.outbox.drain': { params: BotRelayOutboxDrainParams; result: BotRelayOutboxDrainResult }
   /** Write a relayed reply and/or typed error for an envelope so the sender-side waiter resolves. */
   'bot_relay.reply': { params: BotRelayReplyParams; result: OkResult }
-  /** Replace this gateway's view of agents on other connections; answers the accepted row count. */
+  /** Replace the remote roster and signal unclaimed mail on this profile, if any. */
   'bot_relay.roster.sync': { params: BotRelayRosterSyncParams; result: BotRelayRosterSyncResult }
   /** Inspect, attach to, or drop the CDP browser the tools use; ``messages`` narrate a connect. */
   'browser.manage': { params: BrowserManageParams; result: BrowserManageResult }
@@ -8016,6 +8023,8 @@ export interface BackendGatewayEventMap {
   'connection.update': ConnectionUpdatePayload
   /** cron/jobs.json moved; refetch the cron list. */
   'cron.changed': ChangeSignalPayload
+  /** The paired Desktop has a new request. Poll with the device credential to claim it. */
+  'desktop.chat.pending': ChangeSignalPayload
   /** The install ended (0 ok, -1 cancelled, -2 no sudo: the command to run by hand was streamed). */
   'display.install.done': DisplayInstallDonePayload
   /** One line of package-manager output. */
@@ -8170,6 +8179,7 @@ export const GATEWAY_EVENT_TYPES = [
   'connection.request',
   'connection.update',
   'cron.changed',
+  'desktop.chat.pending',
   'display.install.done',
   'display.install.log',
   'display.lease',

@@ -18,6 +18,7 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { forkParentId } from '@/lib/session-branch-tree'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $sharedBotIndex } from '@/plugins/hermes-bots/desktop-sidebar-index'
 import {
   $portalAgentChatOrder,
   agentSidebarKey,
@@ -698,6 +699,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
   const needle = query.trim().toLowerCase()
+  const sharedMatch = useStoreSelector($sharedBotIndex, rows => !!needle && rows.some(row => row.includes(needle)))
 
   // A search answers from every section: chats (pinned or under an agent), agents by name, and
   // group chats; only when none of them holds a match does it say so.
@@ -707,6 +709,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       settled &&
       pinned.length === 0 &&
       !agents.agents.some(agent => agent.label.toLowerCase().includes(needle)) &&
+      !sharedMatch &&
       !(groups && groups.rooms.length + groups.names.length > 0)
 
     // An empty Group chats leaves no section behind: New group chat moves up to the Agents header

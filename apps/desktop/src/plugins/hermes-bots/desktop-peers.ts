@@ -4,13 +4,18 @@ import type { ProfileRoute } from './types'
 
 export interface DesktopPeer {
   id: string
+  version?: number
+  scope?: string
   name: string
   online: boolean
   lastSeen: number
-  bots: { profile: string; title: string }[]
+  bots: { profile: string; title: string; avatar?: string }[]
 }
 
 interface Response {
+  version?: number
+  thread?: string
+  fresh?: boolean
   install?: string
   state: string
   peers?: DesktopPeer[]
@@ -71,20 +76,45 @@ export async function removeDesktop(device: string): Promise<void> {
   }
 }
 
+export function desktopRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+interface TurnOptions {
+  request?: string
+  thread?: string
+  fresh?: boolean
+  resume?: boolean
+  onProgress?: (text: string) => void
+}
+
 const pending = new Set<string>()
-export async function sendDesktopMessage(device: string, target: string, text: string): Promise<string> {
+export async function sendDesktopMessage(
+  device: string,
+  target: string,
+  text: string,
+  options: TurnOptions = {}
+): Promise<string> {
   const slot = JSON.stringify([device, target])
   if (pending.has(slot)) {
     throw errorFor('busy')
   }
   pending.add(slot)
   try {
-    const request = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
-      byte.toString(16).padStart(2, '0')
-    ).join('')
+    const request = options.request || desktopRequestId()
     const end = Date.now() + 365_000
     // Losing an ACK is not a license to create another admission. Only read after the first send.
-    let result = await desktopRpc(localRoot, { op: 'send', device, request, target, text }).catch(() => null)
+    const params = options.resume
+      ? { op: 'status', device, request }
+      : {
+          op: 'send',
+          device,
+          request,
+          target,
+          text,
+          ...(options.thread ? { thread: options.thread, fresh: !!options.fresh } : {})
+        }
+    let result = await desktopRpc(localRoot, params).catch(() => null)
     while (Date.now() < end) {
       if (result?.state === 'done' && result.text) {
         return result.text
@@ -92,7 +122,10 @@ export async function sendDesktopMessage(device: string, target: string, text: s
       if (result && !['queued', 'running'].includes(result.state)) {
         throw errorFor(result.state)
       }
-      await new Promise(resolve => setTimeout(resolve, result ? 1750 : 3500))
+      if (result?.state === 'running' && result.text) {
+        options.onProgress?.(result.text)
+      }
+      await new Promise(resolve => setTimeout(resolve, result ? 1000 : 3500))
       result = await desktopRpc(localRoot, { op: 'status', device, request }).catch(() => null)
     }
     throw errorFor('unknown')

@@ -86,7 +86,9 @@ export function DesktopSharing() {
         variant="ghost"
       >
         <Codicon name="device-desktop" />
-        <span className="truncate">{shared ? info.label + ' · ' + messages[info.state] : title}</span>
+        <span className="truncate" title={shared ? info.label + ' · ' + messages[info.state] : title}>
+          {shared ? title + ' · ' + messages[info.state] : title}
+        </span>
       </Button>
       {open && (
         <Dialog onOpenChange={setOpen} open>
@@ -95,8 +97,8 @@ export function DesktopSharing() {
               <DialogTitle>{title}</DialogTitle>
               <DialogDescription>
                 {l(
-                  '仅选择信任的网关。拥有该网关整机操作权限的人可以向勾选的本机智能体发送消息，智能体可按原有权限使用本机工具。请先在本机点开一次对应名片。网页仅显示本次请求的文字回复。停止共享不会撤回已提交的操作。',
-                  'Only choose a trusted gateway. Its host operators can message selected bots, which may use their existing local tools. Open each bot on this desktop first. The web app shows only the requested text reply. Stopping will not undo submitted work.'
+                  '仅选择信任的网关。网关整机操作员能看到所选智能体的名称与头像，能发消息、新建对话，智能体可按原有权限使用本机工具。使用默认对话前请在本机打开一次名片。网页显示经共享发送的消息与回复，不读取本机其他聊天记录。停止共享不会撤回已提交的操作。',
+                  'Choose a trusted gateway. Its host operators can see the selected names and avatars, send messages and start chats. Bots retain their local tools. Open the default chat on this desktop once before using it. Only shared exchanges are displayed. Stopping will not undo submitted work.'
                 )}
               </DialogDescription>
             </DialogHeader>

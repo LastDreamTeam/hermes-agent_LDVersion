@@ -11,7 +11,7 @@ import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
 import { RELAY_DELIVER_TIMEOUT_MS, RELAY_REPLY_WAIT_MS } from './relay-budget'
-import { ID, isRelayedBrowserSecondaryWindow } from './shared'
+import { ID, isBrowserBotHost, isRelayedBrowserSecondaryWindow } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
 // ── cross-connection bot relay ────────────────────────────────────────────
@@ -451,6 +451,12 @@ async function syncRelayRosters() {
     }
 
     if (peerCount(connections) < 2) {
+      // A single-gateway web tab has no view of Desktop's peers. Its startup
+      // must not erase the roster published by a connected desktop.
+      if (isBrowserBotHost()) {
+        return
+      }
+
       // Nothing to relay — but the gateways that remain still hold the last
       // pushed roster, so a departed machine's agents would stay in every
       // bot's prompt (and as message_agent targets) until a second connection

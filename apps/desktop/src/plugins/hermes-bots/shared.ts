@@ -45,11 +45,8 @@ export function bumpBotOpenGeneration() {
   return ++botOpenGeneration
 }
 
-/** A Webapp session pop-out pinned to a relayed saved gateway (`?win=secondary&connectionId=<id>`).
- *  It reaches only that gateway through the hub's /api/relay/<id>; work that sweeps every
- *  gateway (the bot relay, the group-chat mirror) stays with the opener tab. Native Electron
- *  secondary windows are not this window. */
-export function isRelayedBrowserSecondaryWindow(): boolean {
+/** A browser can also have the desktop compatibility bridge installed. */
+export function isBrowserBotHost(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return false
   }
@@ -60,11 +57,18 @@ export function isRelayedBrowserSecondaryWindow(): boolean {
     hermesDesktop?: unknown
   }
 
-  const isBrowserHost =
+  return (
     document.documentElement?.dataset?.hermesDesktopHost === 'browser' ||
     (!globals.hermesDesktop && (globals.__HERMES_AUTH_REQUIRED__ === true || globals.__HERMES_UI_SURFACE__ === 'webapp'))
+  )
+}
 
-  if (!isBrowserHost) {
+/** A Webapp session pop-out pinned to a relayed saved gateway (`?win=secondary&connectionId=<id>`).
+ *  It reaches only that gateway through the hub's /api/relay/<id>; work that sweeps every
+ *  gateway (the bot relay, the group-chat mirror) stays with the opener tab. Native Electron
+ *  secondary windows are not this window. */
+export function isRelayedBrowserSecondaryWindow(): boolean {
+  if (!isBrowserBotHost()) {
     return false
   }
 

@@ -805,6 +805,26 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     stopBotRelay()
   })
 
+  it('preserves the desktop roster when a web tab only sees profiles of the same gateway', async () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'local', profile: 'other' }
+    ])
+    const calls = respondWith(() => ({}))
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    try {
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(hostMock.profileRoutes).toHaveBeenCalled()
+      expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toEqual([])
+    } finally {
+      stopBotRelay()
+      delete document.documentElement.dataset.hermesDesktopHost
+    }
+  })
+
   it('with a single connection it only clears that gateway’s remote roster — there is no peer to relay to', async () => {
     // The one call is the clear: the gateway may still hold a roster pushed
     // while a second machine was registered (see 'forgets a machine that left').

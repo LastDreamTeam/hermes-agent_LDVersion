@@ -56,6 +56,7 @@ import {
   primeRoster,
   resolveRosterMentions
 } from './data'
+import { startDesktopSharing, stopDesktopSharing } from './desktop-share-service'
 import {
   $groupChats,
   $groupChatWorkspace,
@@ -138,6 +139,7 @@ export default {
     // The cross-connection relay rides every gateway socket this Desktop
     // holds: roster sync + envelope drain/deliver/reply loops.
     startBotRelay()
+    startDesktopSharing()
     // Opt-in per bot: raise a bot's Screen tab on its first live screen tool call.
     const stopScreenAutoRaise = startScreenAutoRaise()
 
@@ -147,6 +149,7 @@ export default {
       ctx.onDispose(disposeLocales)
       ctx.onDispose(stopFaceClock)
       ctx.onDispose(stopBotRelay)
+      ctx.onDispose(stopDesktopSharing)
       ctx.onDispose(stopScreenAutoRaise)
     }
 

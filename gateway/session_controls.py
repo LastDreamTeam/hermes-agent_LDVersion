@@ -127,13 +127,15 @@ def _log_storage_failure(profile, method, session_id, exc: sqlite3.Error | Persi
 
 # ``session.detach end_reason``: a short snake_case label, stored verbatim as ``sessions.end_reason``.
 _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
-# Verbs whose param sets are closed and never carried a ``profile`` key.
+# Closed param sets where ``profile`` only selects the authority. Relay deliver/settle/cancel
+# still need the explicit profile to check the delivery target.
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
-                               'approval.respond', 'clarify.respond'})
+                               'approval.respond', 'clarify.respond',
+                               'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
 
 
 def display_projection(history, profile_home, image_urls=True):
@@ -306,6 +308,7 @@ class AuthorityConnection:
                     'bot_relay.settle': self.bot_settle, 'bot_relay.cancel': self.bot_cancel,
                     'bot_relay.roster.sync': self.bot_roster, 'bot_relay.outbox.drain': self.bot_outbox,
                     'bot_relay.reply': self.bot_reply, 'a2a.forward': self.a2a_forward,
+                    'desktop.chat': self.desktop_chat,
                     'kanban.run': self.kanban_run,
                     'cron.submit': self.cron_submit, 'cron.status': self.cron_status,
                     'cron.cancel': self.cron_cancel, 'cron.recover': self.cron_recover,
@@ -513,6 +516,10 @@ class AuthorityConnection:
     async def cron_cancel(self, ref, params):
         from gateway.session_cron import rpc
         return await rpc(self, 'cancel', params)
+
+    async def desktop_chat(self, ref, params):
+        from gateway.desktop_chat import desktop_chat
+        return await desktop_chat(self, params)
 
     async def bot_roster(self, ref, params):
         from gateway.session_bot import relay_operation

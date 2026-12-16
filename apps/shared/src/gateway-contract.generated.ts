@@ -913,6 +913,7 @@ export interface ModelCapabilities {
   context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
+  persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
@@ -5116,6 +5117,28 @@ export interface CanonicalShellExecParams {
   command: string
   profile?: string | null
 }
+export interface DesktopChatParams {
+  profile?: string | null
+  op: 'identify' | 'list' | 'enroll' | 'remove' | 'leave' | 'poll' | 'answer' | 'send' | 'status'
+  device?: string | null
+  key?: string | null
+  name?: string | null
+  bots?: Record<string, string>[] | null
+  request?: string | null
+  target?: string | null
+  text?: string | null
+  failed?: boolean | null
+}
+export interface DesktopChatResult {
+  state: string
+  install?: string | null
+  peers?: Record<string, unknown>[] | null
+  device?: string | null
+  key?: string | null
+  request?: string | null
+  target?: string | null
+  text?: string | null
+}
 export interface PromptReceiptParams {
   session_id: string
   admission_id: string
@@ -7741,6 +7764,8 @@ export interface CanonicalRpcMethods {
   'cron.status': { params: CronAdmissionParams; result: CronStatusResult }
   /** Admit one cron firing into the owning profile's durable FIFO. */
   'cron.submit': { params: CronRunParams; result: CronSubmitResult }
+  /** Host operator text exchange with an explicitly shared Desktop bot. */
+  'desktop.chat': { params: DesktopChatParams; result: DesktopChatResult }
   'groups.approve': { params: CanonicalRoomApproveParams; result: GroupsApproveResult }
   /** Read one committed attachment for a live room viewer. */
   'groups.attachment.download': { params: GroupsAttachmentDownloadParams; result: RoomAttachmentBytes }
@@ -7840,6 +7865,7 @@ export const CANONICAL_RPC_METHODS = [
   'cron.recover',
   'cron.status',
   'cron.submit',
+  'desktop.chat',
   'groups.approve',
   'groups.attachment.download',
   'groups.attachment.upload',

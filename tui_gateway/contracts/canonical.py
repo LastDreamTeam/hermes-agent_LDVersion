@@ -23,6 +23,34 @@ from .groups_bot_relay import (
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
 from .registry import canonical_method, canonical_namespace, method
 
+
+class DesktopChatParams(ProfileParams):
+    op: Literal["identify", "list", "enroll", "remove", "leave", "poll", "answer", "send", "status"]
+    device: str | None = None
+    key: str | None = None
+    name: str | None = None
+    bots: list[dict[str, str]] | None = None
+    request: str | None = None
+    target: str | None = None
+    text: str | None = None
+    failed: bool | None = None
+
+
+class DesktopChatResult(Result):
+    state: str
+    install: str | None = None
+    peers: list[dict[str, JsonValue]] | None = None
+    device: str | None = None
+    key: str | None = None
+    request: str | None = None
+    target: str | None = None
+    text: str | None = None
+
+
+canonical_method("desktop.chat", params=DesktopChatParams, result=DesktopChatResult,
+                 doc="Host operator text exchange with an explicitly shared Desktop bot.")
+
+
 # ── admissions ────────────────────────────────────────────────────────────────────────────────
 
 

@@ -17,6 +17,33 @@ class _Transport:
         pass
 
 
+async def _check_relay_mailboxes(call, host, homes):
+    """Desktop selects a mailbox with the outer profile. Each agent still names a remote profile."""
+    from bots import relay
+
+    for name in ('default', 'beta'):
+        home = homes[name]
+        target = {'profile': f'peer-{name}', 'handle': 'remote', 'connection_id': 'peer'}
+        roster = await call(host, 'bot_relay.roster.sync', profile=name, agents=[target])
+        assert roster.get('result') == {'count': 1}, roster
+        assert [row['profile'] for row in relay.read_remote_roster(home)] == [target['profile']]
+
+        envelope = relay.enqueue_envelope(home, target=target, message='hello', sender_profile=name,
+                                          sender_handle='sender')
+        drained = await call(host, 'bot_relay.outbox.drain', profile=name)
+        assert [row['id'] for row in drained['result']['envelopes']] == [envelope['id']]
+        reply = await call(host, 'bot_relay.reply', profile=name, id=envelope['id'], reply='ack')
+        assert reply.get('result') == {'ok': True}, reply
+        path = Path(relay.REPLIES_DIR) / (envelope['id'] + '.json')
+        assert json.loads((relay.relay_root(home) / path).read_text(encoding='utf-8'))['reply'] == 'ack'
+        assert not any((relay.relay_root(other) / path).exists() for other in homes.values() if other != home)
+
+    invalid = await call(host, 'bot_relay.roster.sync', profile='beta', agents=[], extra=True)
+    assert invalid['error']['message'] == 'invalid_params'
+    assert [row['profile'] for row in relay.read_remote_roster(homes['beta'])] == ['peer-beta']
+    assert [row['profile'] for row in relay.read_remote_roster(homes['default'])] == ['peer-default']
+
+
 @pytest.mark.asyncio
 async def test_profile_bound_ticket_never_reaches_a_sibling_authority(tmp_path, monkeypatch):
     from gateway.config import Platform
@@ -62,7 +89,9 @@ async def test_profile_bound_ticket_never_reaches_a_sibling_authority(tmp_path, 
             for method, params in (('session.list', {}), ('session.resume', {'session_id': 'beta-private'}),
                                    ('prompt.submit', {'session_id': 'beta-private', 'submission_id': 'x', 'text': 't'}),
                                    ('session.interrupt', {'session_id': 'beta-private'}),
-                                   ('session.mutate', {'session_id': 'beta-private'}), ('session.create', {})):
+                                   ('session.mutate', {'session_id': 'beta-private'}), ('session.create', {}),
+                                   ('bot_relay.roster.sync', {'agents': []}), ('bot_relay.outbox.drain', {}),
+                                   ('bot_relay.reply', {'id': 'a' * 32, 'reply': 'forbidden'})):
                 reply = await call(connection, method, profile='beta', **params)
                 assert reply.get('error', {}).get('message') == 'profile_mismatch', (method, reply)
                 assert 'PRIVATE_BETA_MARKER' not in json.dumps(reply)
@@ -75,6 +104,7 @@ async def test_profile_bound_ticket_never_reaches_a_sibling_authority(tmp_path, 
         listed = await call(host, 'session.list', profile='beta')
         assert [row['session_id'] for row in listed['result']['sessions']] == ['beta-private'], listed
         assert (await call(host, 'session.list', profile='gamma'))['error']['message'] == 'profile_mismatch'
+        await _check_relay_mailboxes(call, host, dict(homes))
         with pytest.raises(PermissionError):
             store.mint(profile_id=alpha_id, subject='uid:1', purpose='native-http', scope='host')
     finally:

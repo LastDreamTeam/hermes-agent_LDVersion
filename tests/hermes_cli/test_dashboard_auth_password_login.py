@@ -458,6 +458,42 @@ def test_client_ip_uses_asgi_peer_not_forwarded_header(peer: tuple[str, int] | N
 
 class TestLoginPageRender:
 
+    @pytest.mark.parametrize(
+        ("accept", "lang", "sign_in", "user"),
+        [
+            ("zh-CN,zh;q=0.9,en;q=0.7", "zh-CN", "使用 Stub IdP (test only) 登录", "用户名"),
+            ("en-GB,zh;q=0.8", "en", "Sign in with Stub IdP (test only)", "Username"),
+            ("en;q=0.5,zh-Hans;q=0.7", "zh-CN", "使用 Stub IdP (test only) 登录", "用户名"),
+            ("", "zh-CN", "使用 Stub IdP (test only) 登录", "用户名"),
+        ],
+    )
+    def test_localized_login_keeps_provider_actions(self, gated_app, accept, lang, sign_in, user):
+        register_provider(StubAuthProvider())
+        page = gated_app.get("/login?next=%2Fsessions", headers={"Accept-Language": accept})
+        assert page.status_code == 200
+        assert f'<html lang="{lang}">' in page.text
+        assert f'href="/auth/login?provider=stub&next=%2Fsessions">{sign_in}</a>' in page.text
+        assert f'<span class="field-label">{user}</span>' in page.text
+        assert 'name="next" value="/sessions"' in page.text
+        assert 'autocomplete="current-password"' in page.text
+
+    def test_chinese_basic_and_escaped_oauth_label(self, gated_app):
+        class Basic(PasswordProvider):
+            name = "basic"
+            display_name = "Username & Password"
+
+        class Named(StubAuthProvider):
+            display_name = "Test <IdP> & Partner"
+
+        register_provider(Basic())
+        register_provider(Named())
+        page = gated_app.get("/login", headers={"Accept-Language": "zh"})
+        assert "使用 Test &lt;IdP&gt; &amp; Partner 登录" in page.text
+        assert "使用用户名和密码登录" in page.text
+        assert "Username &amp; Password" not in page.text
+        assert "用户名或密码错误" in page.text
+        assert "Test <IdP>" not in page.text
+
     def test_oauth_only_page_stays_script_free(self):
         clear_providers()
         register_provider(StubAuthProvider())

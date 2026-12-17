@@ -16,14 +16,55 @@ from urllib.parse import quote, urlencode
 
 from hermes_cli.dashboard_auth import list_interactive_providers, list_session_providers
 
+_LOGIN_EN = {
+    "lang": "en",
+    "heading": "Sign in",
+    "subtitle": "Choose a sign-in method to continue to the Hermes Agent dashboard.",
+    "footer": "Public bind &middot; Auth required",
+    "provider": "Sign in with {name}",
+    "username": "Username",
+    "password": "Password",
+}
+_LOGIN_ZH = {
+    "lang": "zh-CN",
+    "heading": "登录",
+    "subtitle": "请选择登录方式，进入 Hermes Agent 控制台。",
+    "footer": "对外开放 &middot; 需要登录",
+    "provider": "使用 {name} 登录",
+    "username": "用户名",
+    "password": "密码",
+}
+
+
+def _login_copy(accept_language: str) -> dict[str, str]:
+    """Select only trusted strings. Prefer browser order on equal weights."""
+    best = 0.0
+    selected = _LOGIN_ZH
+    for item in accept_language.lower().split(","):
+        tag, _, weight = item.strip().partition(";")
+        language = tag.strip().partition("-")[0]
+        if language not in ("zh", "en"):
+            continue
+        try:
+            quality = float(weight.strip().removeprefix("q=")) if weight else 1.0
+        except ValueError:
+            continue
+        if best < quality <= 1.0:
+            best = quality
+            selected = _LOGIN_ZH if language == "zh" else _LOGIN_EN
+        elif quality == 0 and language == "zh" and not best:
+            selected = _LOGIN_EN
+    return selected
+
+
 # Single curly braces are ``str.format`` placeholders; CSS curlies are doubled.
 _LOGIN_HTML_TEMPLATE = """\
 <!doctype html>
-<html lang="en">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in — Hermes Agent</title>
+<title>{heading} — Hermes Agent</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
@@ -262,14 +303,14 @@ _LOGIN_HTML_TEMPLATE = """\
 <main>
   <div class="brand">Nous<span class="dot"></span>Research</div>
   <div class="card">
-    <h1>Sign in</h1>
-    <p class="subtitle">Choose a sign-in method to continue to the Hermes Agent dashboard.</p>
+    <h1>{heading}</h1>
+    <p class="subtitle">{subtitle}</p>
     <div class="provider-list">
 {provider_buttons}
     </div>
   </div>
   <footer>
-    <span class="sep"></span>Public bind &middot; Auth required<span class="sep"></span>
+    <span class="sep"></span>{footer}<span class="sep"></span>
   </footer>
 </main>
 {password_script}
@@ -446,6 +487,7 @@ def render_native_sign_in_done_html() -> str:
 _PASSWORD_FORM_SCRIPT = """\
 <script>
 (function () {
+  var zh = document.documentElement.lang === 'zh-CN';
   var mainEl = document.querySelector('main');
   var prefix = (mainEl && mainEl.getAttribute('data-prefix')) || '';
   function handle(form) {
@@ -473,13 +515,17 @@ _PASSWORD_FORM_SCRIPT = """\
           });
         }
         var msg = resp.status === 429
-          ? 'Too many attempts. Please wait and try again.'
-          : (resp.status === 401 ? 'Invalid username or password.'
-                                 : 'Sign-in failed. Please try again.');
+          ? (zh ? '尝试次数过多，请稍后重试。' : 'Too many attempts. Please wait and try again.')
+          : (resp.status === 401
+              ? (zh ? '用户名或密码错误。' : 'Invalid username or password.')
+              : (zh ? '登录失败，请重试。' : 'Sign-in failed. Please try again.'));
         if (err) { err.textContent = msg; err.hidden = false; }
         if (btn) { btn.disabled = false; }
       }).catch(function () {
-        if (err) { err.textContent = 'Network error. Please try again.'; err.hidden = false; }
+        if (err) {
+          err.textContent = zh ? '网络错误，请重试。' : 'Network error. Please try again.';
+          err.hidden = false;
+        }
         if (btn) { btn.disabled = false; }
       });
     });
@@ -491,7 +537,7 @@ _PASSWORD_FORM_SCRIPT = """\
 """
 
 
-def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
+def render_login_html(*, next_path: str = "", prefix: str = "", accept_language: str = "") -> str:
     """Return the full HTML for ``GET /login``.
 
     ``next_path`` is threaded into each provider button/form so the OAuth round
@@ -525,16 +571,18 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
                          "<code>?token=</code> on the /api/ws upgrade) &mdash; e.g. Hermes "
                          "Desktop&rsquo;s &ldquo;Session token&rdquo; remote-gateway field. "
                          "There is no browser sign-in flow."))
+    labels = _login_copy(accept_language)
     buttons = [
-        _render_password_form(p, next_path, prefix=prefix)
+        _render_password_form(p, next_path, labels=labels, prefix=prefix)
         if getattr(p, "supports_password", False) else
         f'      <a class="provider-btn" '
         f'href="{prefix}/auth/login?provider={html.escape(p.name, quote=True)}{next_qs}">'
-        f'Sign in with {html.escape(p.display_name)}</a>'
+        f'{labels["provider"].format(name=html.escape(p.display_name))}</a>'
         for p in interactive
     ]
     needs_password_script = any(getattr(p, "supports_password", False) for p in interactive)
     html_out = _LOGIN_HTML_TEMPLATE.format(
+        **labels,
         provider_buttons="\n".join(buttons),
         password_script=_PASSWORD_FORM_SCRIPT if needs_password_script else "",
     )
@@ -581,11 +629,11 @@ def render_native_provider_choice_html(
         return _EMPTY_HTML
     return _apply_proxy_prefix(
         _LOGIN_HTML_TEMPLATE.format(
-            provider_buttons="\n".join(buttons), password_script=""),
+            **_LOGIN_EN, provider_buttons="\n".join(buttons), password_script=""),
         prefix)
 
 
-def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
+def _render_password_form(provider, next_path: str, *, labels: dict[str, str], prefix: str = "") -> str:
     """Username/password form for a ``supports_password`` provider.
 
     ``next_path`` rides in a hidden field (already validated by the caller,
@@ -597,25 +645,28 @@ def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
     the prefix from ``<main data-prefix>``).
     """
     pname = html.escape(provider.name, quote=True)
-    plabel = html.escape(provider.display_name)
+    plabel = labels["provider"].format(name=html.escape(provider.display_name))
+    if (labels["lang"] == "zh-CN" and provider.name == "basic"
+            and provider.display_name == "Username & Password"):
+        plabel = "使用用户名和密码登录"
     safe_next = html.escape(next_path, quote=True) if next_path else ""
     return (
         f'      <form class="provider-form" data-provider="{pname}" '
         f'autocomplete="on">\n'
-        f'        <div class="form-title">Sign in with {plabel}</div>\n'
+        f'        <div class="form-title">{plabel}</div>\n'
         f'        <input type="hidden" name="next" value="{safe_next}">\n'
         f'        <label class="field">\n'
-        f'          <span class="field-label">Username</span>\n'
+        f'          <span class="field-label">{labels["username"]}</span>\n'
         f'          <input class="field-input" type="text" name="username" '
         f'autocomplete="username" autocapitalize="none" '
         f'autocorrect="off" spellcheck="false" required>\n'
         f'        </label>\n'
         f'        <label class="field">\n'
-        f'          <span class="field-label">Password</span>\n'
+        f'          <span class="field-label">{labels["password"]}</span>\n'
         f'          <input class="field-input" type="password" name="password" '
         f'autocomplete="current-password" required>\n'
         f'        </label>\n'
         f'        <div class="form-error" role="alert" hidden></div>\n'
-        f'        <button class="provider-btn" type="submit">Sign in</button>\n'
+        f'        <button class="provider-btn" type="submit">{labels["heading"]}</button>\n'
         f'      </form>'
     )

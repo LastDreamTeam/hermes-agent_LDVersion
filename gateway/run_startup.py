@@ -22,6 +22,7 @@ from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.retired_sharing import retire_desktop_sharing
 from gateway.relay.obligation_replay import (
     record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
     resolve_obligation_adapter, send_relay_obligation,
@@ -1193,6 +1194,7 @@ class GatewayStartupMixin:
             from hermes_cli.plugins import get_plugin_manager
             self._subscribe_plugin_rewire(get_plugin_manager())
         self.hooks.discover_and_load()
+        await asyncio.to_thread(retire_desktop_sharing, _hermes_home)
         # Recover background processes from checkpoint (crash recovery). ``_checkpoint_path`` is
         # scope-relative, so a served secondary's turn wrote ITS home's processes.json; recover each
         # served profile's file under its scope or those processes are never re-adopted. The pass

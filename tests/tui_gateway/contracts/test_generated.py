@@ -58,8 +58,6 @@ _FREE_TIER_CHALLENGE = re.compile(r"^CHALLENGE_EVENT = \"([a-z_.]+)\"", re.MULTI
 _LOCAL_VIEWER_PUBLISH = re.compile(r"\b(?:publish|_publish_execution)\(\s*\"([a-z_][a-z0-9_.]*)\"")
 # A note row's live event (gateway/session_completion_notes.py: plugin.card).
 _NOTE_PUBLISH = re.compile(r"event_type=\s*['\"]([a-z_][a-z0-9_.]*)['\"]")
-# Point-to-point notifications on the paired Desktop's authenticated transport.
-_PEER_FRAME = re.compile(r'\b_event_frame\(\s*"([a-z_][a-z0-9_.]*)"')
 
 
 def _read(path: Path) -> str:
@@ -89,7 +87,6 @@ def emitted_event_names() -> set[str]:
     names.update(_FREE_TIER_CHALLENGE.findall(_read(REPO / current_path("hermes_cli/anon_challenge.py"))))
     names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / current_path("gateway/local_viewer_events.py"))))
     names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path("gateway/session_completion_notes.py"))))
-    names.update(_PEER_FRAME.findall(_read(REPO / current_path("gateway/desktop_chat.py"))))
     return names
 
 

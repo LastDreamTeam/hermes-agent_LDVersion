@@ -308,7 +308,6 @@ class AuthorityConnection:
                     'bot_relay.settle': self.bot_settle, 'bot_relay.cancel': self.bot_cancel,
                     'bot_relay.roster.sync': self.bot_roster, 'bot_relay.outbox.drain': self.bot_outbox,
                     'bot_relay.reply': self.bot_reply, 'a2a.forward': self.a2a_forward,
-                    'desktop.chat': self.desktop_chat,
                     'kanban.run': self.kanban_run,
                     'cron.submit': self.cron_submit, 'cron.status': self.cron_status,
                     'cron.cancel': self.cron_cancel, 'cron.recover': self.cron_recover,
@@ -516,10 +515,6 @@ class AuthorityConnection:
     async def cron_cancel(self, ref, params):
         from gateway.session_cron import rpc
         return await rpc(self, 'cancel', params)
-
-    async def desktop_chat(self, ref, params):
-        from gateway.desktop_chat import desktop_chat
-        return await desktop_chat(self, params)
 
     async def bot_roster(self, ref, params):
         from gateway.session_bot import relay_operation

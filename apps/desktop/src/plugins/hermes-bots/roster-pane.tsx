@@ -35,7 +35,6 @@ import {
   sourceByConnection,
   useRoster
 } from './data'
-import { DesktopPeersView } from './desktop-peers-view'
 import { $groupChats, $groupChatWorkspace, $groupClarify, $groupNeedsYou } from './group-chat'
 import { GroupChatWorkspace, openGroupChat } from './group-chat-view'
 import { groupChatMemberBots } from './group-membership'
@@ -510,7 +509,6 @@ export function BotsPane() {
         gatewayFilter,
         setGatewayFilter
       })}
-      <DesktopPeersView />
       {renderRosterContent({
         b,
         staleNotice,

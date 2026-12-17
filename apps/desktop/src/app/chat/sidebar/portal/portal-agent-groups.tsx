@@ -3,12 +3,10 @@ import {
   type ComponentProps,
   type Dispatch,
   type DragEvent,
-  lazy,
   type PointerEvent,
   type ReactNode,
   type RefObject,
   type SetStateAction,
-  Suspense,
   useEffect,
   useRef,
   useState
@@ -98,10 +96,6 @@ import {
   usePortalSectionEditor
 } from './portal-section-menu'
 import { useAgentOutline, useCaretFlip } from './portal-sidebar-motion'
-
-const DesktopPeersView = lazy(() =>
-  import('@/plugins/hermes-bots/desktop-peers-view').then(module => ({ default: module.DesktopPeersView }))
-)
 
 interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
@@ -871,11 +865,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
-        {botMode && (
-          <Suspense fallback={null}>
-            <DesktopPeersView query={query} />
-          </Suspense>
-        )}
         {orderedGroups.map(([machineKey, { connectionId, agents: group, total }]) => {
           // All-hidden machines, and machines a search matched nothing on, keep no orphan heading:
           // Hidden agents below the list (or clearing search) is the way back.

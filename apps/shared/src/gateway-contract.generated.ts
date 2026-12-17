@@ -5118,34 +5118,6 @@ export interface CanonicalShellExecParams {
   command: string
   profile?: string | null
 }
-export interface DesktopChatParams {
-  profile?: string | null
-  op: 'identify' | 'list' | 'enroll' | 'remove' | 'leave' | 'poll' | 'answer' | 'progress' | 'send' | 'status'
-  version?: number | null
-  thread?: string | null
-  fresh?: boolean | null
-  device?: string | null
-  key?: string | null
-  name?: string | null
-  bots?: Record<string, string>[] | null
-  request?: string | null
-  target?: string | null
-  text?: string | null
-  failed?: boolean | null
-}
-export interface DesktopChatResult {
-  state: string
-  version?: number | null
-  thread?: string | null
-  fresh?: boolean | null
-  install?: string | null
-  peers?: Record<string, unknown>[] | null
-  device?: string | null
-  key?: string | null
-  request?: string | null
-  target?: string | null
-  text?: string | null
-}
 export interface PromptReceiptParams {
   session_id: string
   admission_id: string
@@ -7771,8 +7743,6 @@ export interface CanonicalRpcMethods {
   'cron.status': { params: CronAdmissionParams; result: CronStatusResult }
   /** Admit one cron firing into the owning profile's durable FIFO. */
   'cron.submit': { params: CronRunParams; result: CronSubmitResult }
-  /** Host operator text exchange with an explicitly shared Desktop bot. */
-  'desktop.chat': { params: DesktopChatParams; result: DesktopChatResult }
   'groups.approve': { params: CanonicalRoomApproveParams; result: GroupsApproveResult }
   /** Read one committed attachment for a live room viewer. */
   'groups.attachment.download': { params: GroupsAttachmentDownloadParams; result: RoomAttachmentBytes }
@@ -7872,7 +7842,6 @@ export const CANONICAL_RPC_METHODS = [
   'cron.recover',
   'cron.status',
   'cron.submit',
-  'desktop.chat',
   'groups.approve',
   'groups.attachment.download',
   'groups.attachment.upload',
@@ -8023,8 +7992,6 @@ export interface BackendGatewayEventMap {
   'connection.update': ConnectionUpdatePayload
   /** cron/jobs.json moved; refetch the cron list. */
   'cron.changed': ChangeSignalPayload
-  /** The paired Desktop has a new request. Poll with the device credential to claim it. */
-  'desktop.chat.pending': ChangeSignalPayload
   /** The install ended (0 ok, -1 cancelled, -2 no sudo: the command to run by hand was streamed). */
   'display.install.done': DisplayInstallDonePayload
   /** One line of package-manager output. */
@@ -8179,7 +8146,6 @@ export const GATEWAY_EVENT_TYPES = [
   'connection.request',
   'connection.update',
   'cron.changed',
-  'desktop.chat.pending',
   'display.install.done',
   'display.install.log',
   'display.lease',

@@ -110,7 +110,7 @@ it('omits the browser download menu in the installed desktop app', () => {
   expect(screen.queryByRole('button', { name: '下载客户端' })).toBeNull()
 })
 
-it.each(['expanded', 'collapsed', 'compact'])('offers direct LD downloads on the %s browser rail', async mode => {
+it.each(['expanded', 'collapsed', 'compact'])('links to official Hermes clients on the %s browser rail', async mode => {
   const { dataset } = globalThis.document.documentElement
   dataset.hermesDesktopHost = 'browser'
   try {
@@ -123,12 +123,15 @@ it.each(['expanded', 'collapsed', 'compact'])('offers direct LD downloads on the
     const releases = 'https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases'
     const links = within(dialog).getAllByRole('link')
     expect(links.map(link => link.getAttribute('href'))).toEqual([
-      releases + '/latest/download/Hermes-LD-Setup-x64.exe',
-      releases + '/latest/download/Hermes-LD-Android.apk',
+      'https://hermes-assets.nousresearch.com/releases/win32/stable/stable.appinstaller',
+      'https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile',
       releases
     ])
-    expect(links[0].textContent).toContain('Windows x64')
+    expect(links[0].textContent).toContain('Windows')
+    expect(links[0].textContent).toContain('App Installer')
     expect(links[1].textContent).toContain('Android')
+    expect(links[1].textContent).toContain('Google Play')
+    expect(links.slice(0, 2).map(link => link.textContent).join(' ')).not.toMatch(/LD|APK|EXE/)
     expect(links[2].textContent).toContain('全部 LD 版本')
     for (const link of links) {
       expect(link.getAttribute('target')).toBe('_blank')

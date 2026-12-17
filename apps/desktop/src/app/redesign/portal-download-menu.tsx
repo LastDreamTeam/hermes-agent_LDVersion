@@ -12,8 +12,8 @@ import { cn } from '@/lib/utils'
 import { portalDownloadCopy } from './portal-download-copy'
 
 const clients = [
-  { name: 'Windows x64', format: 'EXE', icon: 'device-desktop', url: WINDOWS_DOWNLOAD_URL },
-  { name: 'Android', format: 'APK', icon: 'device-mobile', url: ANDROID_DOWNLOAD_URL }
+  { name: 'Windows', format: 'App Installer', icon: 'device-desktop', url: WINDOWS_DOWNLOAD_URL },
+  { name: 'Android', format: 'Google Play', icon: 'device-mobile', url: ANDROID_DOWNLOAD_URL }
 ] as const
 
 const rowClass = cn(menuItemClass, menuItemFocusClass, 'min-h-11 gap-3 text-ds-body hover:bg-ds-row-hover')
@@ -72,9 +72,9 @@ export function PortalDownloadMenu({ collapsed, compact }: { collapsed: boolean;
               {client.name}
             </span>
             <span className="text-ds-caption text-ds-text-2" dir="ltr">
-              LD · {client.format}
+              {client.format}
             </span>
-            <Codicon name="download" />
+            <Codicon name={client.url === ANDROID_DOWNLOAD_URL ? 'link-external' : 'download'} />
           </a>
         ))}
         <div className="mt-1 border-t border-ds-divider pt-1">

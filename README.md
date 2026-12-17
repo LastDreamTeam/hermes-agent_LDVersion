@@ -23,12 +23,16 @@
 
 ## 快速安装
 
-[下载 Windows x64 安装程序](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/latest/download/Hermes-LD-Setup-x64.exe)　·　[下载 Android APK](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/latest/download/Hermes-LD-Android.apk)　·　[版本说明与 SHA-256](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases/latest)
+### 安装官方客户端
 
-WebApp 左下角也可点击「下载客户端」。手机上先展开侧栏。
+[Android · Google Play](https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile)　·　[Windows · 官方安装程序](https://hermes-assets.nousresearch.com/releases/win32/stable/stable.appinstaller)　·　[Microsoft Store](https://apps.microsoft.com/detail/9PMXK8CZC7KR)
 
-- **Android 8 及以上**　打开 Hermes LD，输入你信任的网关域名，在浏览器中选择网关已启用的登录方式。登录后直接使用中文 WebApp。应用只记住你选择保存的网关地址。[查看实现与构建方法](apps/android/README.md)
-- **Windows x64**　下载并运行 EXE。首次安装请选择空目录，首次启动需要联网完成环境安装。已有源码安装的用户可继续使用原更新入口，无需覆盖原目录。[查看打包方法](apps/desktop/packaging/ld-windows/README.md)
+在 WebApp 左下角点击「下载客户端」也可以前往上述官方渠道。手机上先展开侧栏。
+
+- **Android**　认准 Nous Research Inc. 发布的 Hermes Agent（`ai.nousresearch.hermes.mobile`）。在 App 内添加自托管网关，输入 HTTPS 地址，按提示完成授权。配置推送请参考[官方手机端指南](https://hermesagent.com/docs/user-guide/mobile)。旧版 LD 网页启动器与官方 App 是两个独立应用。
+- **Windows**　官方安装程序指向稳定版，由 Windows 应用安装程序负责更新。已有 LD 桌面端的用户可继续使用 LD 原有更新入口来保留分支补丁，无需覆盖安装。
+
+官方客户端由 Nous Research 发布，语言和版本由官方提供。此仓库的简体中文和定制功能适用于 LD 源码构建的 Desktop、WebApp 和网关。[LD 发行说明](https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases)
 
 ### 从源码安装
 

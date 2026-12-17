@@ -484,6 +484,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal']
   .portal-nav-row:is(
     [aria-current='page'],
+    [aria-expanded='true'][data-slot='global-nav-download'],
     [aria-expanded='true'][data-slot='global-nav-settings'],
     [aria-expanded='true'][data-nav-spot='notifications']
   ) {

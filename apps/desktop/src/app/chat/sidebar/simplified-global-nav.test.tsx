@@ -91,10 +91,7 @@ it.each([
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
 })
 
-it.each([
-  ['zh', '插件市场'],
-  ['zh-hant', '外掛市集']
-] as const)('opens the localized market from the %s rail', (locale, label) => {
+function mountLocalized(locale: 'zh' | 'zh-hant') {
   const navigate = vi.fn()
   render(
     <I18nProvider configClient={null} initialLocale={locale}>
@@ -105,6 +102,58 @@ it.each([
       </MemoryRouter>
     </I18nProvider>
   )
+  return navigate
+}
+
+it('omits the browser download menu in the installed desktop app', () => {
+  mountLocalized('zh')
+  expect(screen.queryByRole('button', { name: '下载客户端' })).toBeNull()
+})
+
+it.each(['expanded', 'collapsed', 'compact'])('offers direct LD downloads on the %s browser rail', async mode => {
+  const { dataset } = globalThis.document.documentElement
+  dataset.hermesDesktopHost = 'browser'
+  try {
+    $globalNavCollapsed.set(mode === 'collapsed')
+    $widthClass.set(mode === 'compact' ? 'compact' : 'wide')
+    const navigate = mountLocalized('zh')
+    const trigger = screen.getByRole('button', { name: '下载客户端' })
+    fireEvent.click(trigger)
+    const dialog = await screen.findByRole('dialog', { name: '下载客户端' })
+    const releases = 'https://github.com/LastDreamTeam/hermes-agent_LDVersion/releases'
+    const links = within(dialog).getAllByRole('link')
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      releases + '/latest/download/Hermes-LD-Setup-x64.exe',
+      releases + '/latest/download/Hermes-LD-Android.apk',
+      releases
+    ])
+    expect(links[0].textContent).toContain('Windows x64')
+    expect(links[1].textContent).toContain('Android')
+    expect(links[2].textContent).toContain('全部 LD 版本')
+    for (const link of links) {
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(link.getAttribute('rel')).toContain('noreferrer')
+    }
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'))
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('button', { name: '关闭' }))
+    await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'))
+    fireEvent.click(trigger)
+    expect(fireEvent.click(await screen.findByRole('link', { name: /Android/ }))).toBe(true)
+    await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'))
+    expect(navigate).not.toHaveBeenCalled()
+  } finally {
+    delete dataset.hermesDesktopHost
+    act(() => $widthClass.set('wide'))
+  }
+})
+
+it.each([
+  ['zh', '插件市场'],
+  ['zh-hant', '外掛市集']
+] as const)('opens the localized market from the %s rail', (locale, label) => {
+  const navigate = mountLocalized(locale)
   fireEvent.click(screen.getByRole('button', { name: label }))
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
 })

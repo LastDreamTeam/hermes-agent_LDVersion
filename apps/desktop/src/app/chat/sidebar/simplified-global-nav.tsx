@@ -24,6 +24,7 @@ import { browserUiScale } from '@/lib/browser-zoom'
 import { Search } from '@/lib/icons'
 import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { openCommandPalette } from '@/store/command-palette'
 import { $cronJobs } from '@/store/cron'
@@ -55,6 +56,7 @@ import { useConnectionsCopy } from '../../capabilities/connectors/redesign/conne
 import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
 import { preloadRailPage } from '../../page-views'
 import { $widthClass } from '../../redesign/breakpoints'
+import { PortalDownloadMenu } from '../../redesign/portal-download-menu'
 import { PortalSettingsMenu } from '../../redesign/portal-settings-menu'
 import { PortalUpdateRow } from '../../redesign/portal-update-row'
 import {
@@ -1026,6 +1028,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       <div className="portal-rail-group portal-rail-foot">
         {footer}
         <PortalUpdateRow />
+        {isBrowserHostedDesktop() && <PortalDownloadMenu collapsed={collapsed} compact={compact} />}
         <PortalSettingsMenu active={view === 'settings'} />
       </div>
       {collapsingPreview && (

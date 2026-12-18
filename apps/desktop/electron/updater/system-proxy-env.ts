@@ -188,7 +188,9 @@ export function withUpdateProxy(env: NodeJS.ProcessEnv, patch: NodeJS.ProcessEnv
 
   if (patch[UPDATE_PROXY_MARKER] && Object.keys(child).some(key => PROXY_ENV_KEYS.includes(key.toUpperCase()))) {
     for (const key of Object.keys(child)) {
-      if (PROXY_ENV_KEYS.includes(key.toUpperCase()) || NO_PROXY_KEYS.includes(key.toUpperCase())) delete child[key]
+      if (PROXY_ENV_KEYS.includes(key.toUpperCase()) || NO_PROXY_KEYS.includes(key.toUpperCase())) {
+        delete child[key]
+      }
     }
   }
 
@@ -252,8 +254,12 @@ export async function systemProxyEnv(
   if (previous) {
     const next = localListener(proxy)
 
-    if (!next || next.origin === previous.origin) return {}
-    if ((await listenerState(previous)) !== 'refused' || (await listenerState(next)) !== 'open') return {}
+    if (!next || next.origin === previous.origin) {
+      return {}
+    }
+    if ((await listenerState(previous)) !== 'refused' || (await listenerState(next)) !== 'open') {
+      return {}
+    }
     note(`[updates] 旧回环代理 ${previous.host} 拒绝连接，本次更新使用系统代理 ${next.host}`)
   }
 

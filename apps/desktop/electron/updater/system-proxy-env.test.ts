@@ -28,7 +28,9 @@ describe('update child proxy env from the system proxy (#123387)', () => {
       await once(server, 'listening')
       const address = server.address()
 
-      if (!address || typeof address === 'string') throw new Error('Expected a TCP address')
+      if (!address || typeof address === 'string') {
+        throw new Error('Expected a TCP address')
+      }
 
       return { server, host: `127.0.0.1:${address.port}` }
     }
@@ -55,8 +57,12 @@ describe('update child proxy env from the system proxy (#123387)', () => {
       await once(next.server, 'close')
       expect(await patch()).toEqual({})
     } finally {
-      if (first.server.listening) first.server.close()
-      if (next.server.listening) next.server.close()
+      if (first.server.listening) {
+        first.server.close()
+      }
+      if (next.server.listening) {
+        next.server.close()
+      }
     }
   }, 15_000)
 

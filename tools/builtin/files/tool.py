@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
+from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
@@ -109,12 +110,15 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
     result_dict["content"] = trimmed
     result_dict["truncated"] = True
     result_dict["truncated_by"] = "bytes"
-    result_dict["next_offset"] = next_offset
     result_dict["hint"] = (
         f"Output truncated at the {max_chars:,}-char read budget after "
         f"{lines_kept} line(s) (showing lines {offset}-{next_offset - 1} of "
-        f"{total_lines}). Use offset={next_offset} to continue.")
-    if len(trimmed.split("\n", 1)[0]) >= max_chars:
+        f"{total_lines}).")
+    if not isinstance(total_lines, int) or next_offset <= total_lines:
+        result_dict["next_offset"] = next_offset
+        result_dict["hint"] += f" Use offset={next_offset} to continue."
+    # A newline exactly at the boundary means the first line fit in full.
+    if len(content) > max_chars and content.find("\n", 0, max_chars + 1) == -1:
         result_dict["truncated_lines"] = True
         result_dict["hint"] += (
             " Note: the first line alone exceeded the budget and was "
@@ -354,8 +358,12 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     # thread may have killed it, and an eviction (degraded backend, sandbox image switch) drops it
     # without touching this cache, so a fresh env under the same key must not inherit the dead one.
     # An env on a backend other than the planned one is never reused (``_cached_env_on_backend``).
+    # Named SSH callers share the transport, but each shell has its own PATH.
+    # Keep executable lookups on a call-local wrapper around the live environment.
+    shell = current_machine_shell.get()
+    private_shell = shell is not None and shell.env_task == raw_task_id
     with _file_ops_lock:
-        cached = _file_ops_cache.get(task_id)
+        cached = None if private_shell else _file_ops_cache.get(task_id)
     if cached is not None:
         with _env_lock:
             live = _cached_env_on_backend(task_id, backends)
@@ -399,8 +407,9 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
             logger.info("%s environment ready for task %s", env_type, task_id[:8])
 
     file_ops = ShellFileOperations(terminal_env)
-    with _file_ops_lock:
-        _file_ops_cache[task_id] = file_ops
+    if not private_shell:
+        with _file_ops_lock:
+            _file_ops_cache[task_id] = file_ops
     return file_ops
 
 
@@ -795,7 +804,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         total_lines = result_dict.get("total_lines")
         if result_dict.get("truncated_by") == "bytes":
-            end_line = int(result_dict.get("next_offset", offset)) - 1
+            end_line = result_dict["next_offset"] - 1 if "next_offset" in result_dict else total_lines
         else:
             end_line = offset + limit - 1
             if isinstance(total_lines, int) and total_lines > 0:

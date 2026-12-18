@@ -110,7 +110,7 @@ export function PortalSectionMenuButton({ className, editor, name, sectionId }: 
         <button
           aria-label={b.sections.options(name)}
           className={cn(
-            'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-(--ui-text-tertiary) opacity-70 transition hover:bg-(--ui-control-active-background) hover:text-foreground hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100',
+            'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-(--portal-radius-surface) text-(--ui-text-tertiary) opacity-70 transition hover:bg-(--ui-control-active-background) hover:text-foreground hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100',
             className
           )}
           onClick={event => event.stopPropagation()}

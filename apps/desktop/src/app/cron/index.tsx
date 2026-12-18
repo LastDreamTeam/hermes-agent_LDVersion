@@ -73,6 +73,8 @@ import {
 import { RoutinesPage } from '../routines/routines-page'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
+import { localizedBlueprint } from './blueprint-copy'
+import { chineseBlueprintFieldText } from './blueprint-field-copy'
 import { BlueprintSlotControl, blueprintSlotHelp, cleanBlueprintFieldError, initialBlueprintValues } from './blueprints'
 import { CatchUpField } from './catch-up-field'
 import { cronRequestScope, mutateAndRefreshCronJobs, refreshCronJobs, triggerAndRefreshCronJobs } from './cron-actions'
@@ -325,7 +327,7 @@ export function CronView(props: CronViewProps) {
 }
 
 function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setStatusbarItemGroup }: CronViewProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const c = t.cron
   // Source of truth is the shared atom (also fed by the controller poll), so the
   // sidebar and this overlay never drift — a delete here clears the sidebar row
@@ -411,8 +413,14 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     const list = blueprintsQuery.data ?? []
     const needle = query.trim().toLowerCase()
 
-    return needle ? list.filter(item => `${item.title} ${item.description}`.toLowerCase().includes(needle)) : list
-  }, [blueprintsQuery.data, query])
+    return list.flatMap(item => {
+      const display = localizedBlueprint(item, locale)
+      const matches = (entry: AutomationBlueprint) =>
+        `${entry.title} ${entry.description}`.toLowerCase().includes(needle)
+
+      return !needle || matches(item) || matches(display) ? [display] : []
+    })
+  }, [blueprintsQuery.data, locale, query])
 
   // Detail always reflects a concrete job: the explicitly selected one, else the
   // first visible row, so the right pane is never empty while jobs exist.
@@ -678,7 +686,11 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
       notifyError(refreshError, c.failedLoad)
     }
 
-    notify({ kind: 'success', title: c.blueprints.scheduled, message: asText(job.schedule_display) || blueprint.title })
+    notify({
+      kind: 'success',
+      title: c.blueprints.scheduled,
+      message: asText(job.schedule_display) || localizedBlueprint(blueprint, locale).title
+    })
     setEditor({ mode: 'closed' })
   }
 
@@ -1323,7 +1335,7 @@ function CronEditorDialog({
   onClose: () => void
   onSave: (values: EditorValues) => Promise<void>
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const c = t.cron
   const open = editor.mode !== 'closed'
   const isEdit = editor.mode === 'edit'
@@ -1361,6 +1373,9 @@ function CronEditorDialog({
 
   const blueprint =
     templateChoice === CUSTOM_TEMPLATE ? null : (blueprintList.find(item => item.key === templateChoice) ?? null)
+  // Keep the original blueprint as the slot-seeding dependency, including across locale changes.
+  const displayBlueprint = blueprint && localizedBlueprint(blueprint, locale)
+  const fieldText = displayBlueprint !== blueprint ? chineseBlueprintFieldText : String
 
   const isBlueprint = blueprint !== null
 
@@ -1523,13 +1538,13 @@ function CronEditorDialog({
                 <SelectItem value={CUSTOM_TEMPLATE}>{c.blueprints.custom}</SelectItem>
                 {blueprintList.map(item => (
                   <SelectItem key={item.key} value={item.key}>
-                    {item.title}
+                    {localizedBlueprint(item, locale).title}
                     {item.plugin && <span className="ml-1.5 text-muted-foreground">· {item.plugin}</span>}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {blueprint?.description && <FieldHint>{blueprint.description}</FieldHint>}
+            {displayBlueprint?.description && <FieldHint>{displayBlueprint.description}</FieldHint>}
           </Field>
         )}
 
@@ -1540,7 +1555,7 @@ function CronEditorDialog({
               const help = blueprintSlotHelp(field)
 
               return (
-                <Field htmlFor={fieldId} key={field.name} label={field.label}>
+                <Field htmlFor={fieldId} key={field.name} label={fieldText(field.label)}>
                   {field.name === 'deliver' ? (
                     // Use the shared, backend-sourced delivery targets (same as the
                     // manual editor) rather than the blueprint's static field.options,
@@ -1555,12 +1570,13 @@ function CronEditorDialog({
                   ) : (
                     <BlueprintSlotControl
                       field={field}
+                      fieldText={fieldText}
                       id={fieldId}
                       onChange={next => setSlotValues(prev => ({ ...prev, [field.name]: next }))}
                       value={slotValues[field.name] ?? ''}
                     />
                   )}
-                  {help && <FieldHint>{help}</FieldHint>}
+                  {help && <FieldHint>{fieldText(help)}</FieldHint>}
                 </Field>
               )
             })}

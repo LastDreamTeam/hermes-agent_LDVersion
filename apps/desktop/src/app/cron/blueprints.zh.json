@@ -1,0 +1,194 @@
+{
+  "morning-brief": {
+    "en": {
+      "title": "Morning briefing",
+      "description": "A short daily briefing: today's calendar, weather, and anything urgent waiting on you.",
+      "prompt": "Produce a concise morning briefing for the user: today's calendar events, the local weather, and any urgent items. Read calendar and mail from whatever the user has connected (connected apps such as Gmail, Google Calendar or Outlook, or a set-up mail/calendar skill). Use today's exact local day window; flag overlapping or back-to-back meetings; note prep for meetings that a recent email relates to; list mail that needs a reply or has a deadline today. Suggest actions in the brief, but do not send mail, edit events, or create tasks. Keep it short and scannable. If no calendar or mail source is connected, give a brief good-morning with the date and weather and offer to connect calendar/email."
+    },
+    "zh": {
+      "title": "每日晨报",
+      "description": "用一份简短晨报，了解今天的日程、天气和待你处理的急事。",
+      "prompt": "为用户准备一份简短的晨报，涵盖今天的日程、当地天气和紧急事项。通过用户已连接的应用（如 Gmail、Google 日历或 Outlook），或已配置的邮件、日历技能，读取日程和邮件。严格以当地时间今天零点至次日零点为范围。标出时间重叠或前后紧接的会议，结合近期相关邮件说明会前准备事项，列出需要回复或今天到期的邮件。只在晨报中提出行动建议，不要发送邮件、修改日程或创建任务。内容简短，方便扫读。如果日历和邮件来源都未连接，就简短道声早安，附上日期和天气，并询问用户是否需要帮忙连接日历或邮箱。"
+    }
+  },
+  "workday-start": {
+    "en": {
+      "title": "Workday start reminder",
+      "description": "A weekday nudge with your agenda and top priorities.",
+      "prompt": "Give the user a brief weekday start-of-day nudge: today's calendar and the 1-3 highest-priority things to focus on, inferred from recent context and any task tools. Encouraging, short, one message."
+    },
+    "zh": {
+      "title": "工作日晨间提醒",
+      "description": "在工作日提醒你查看日程，明确今天的优先事项。",
+      "prompt": "在工作日早晨给用户发一条简短、鼓励性的消息，列出今天的日程，并根据近期上下文和可用的任务工具，找出最值得集中精力处理的 1 至 3 件事。"
+    }
+  },
+  "evening-winddown": {
+    "en": {
+      "title": "Evening wind-down",
+      "description": "An end-of-day check-in: tomorrow's calendar at a glance and anything you should prep tonight.",
+      "prompt": "Give the user a short evening wind-down: tomorrow's calendar, any early commitments to prep for, and one gentle nudge to wrap up loose ends from today. Keep it calm and brief — one message. If no calendar is connected, just offer a friendly sign-off and the weather for tomorrow."
+    },
+    "zh": {
+      "title": "晚间小结",
+      "description": "一览明天的日程，看看今晚需要做哪些准备。",
+      "prompt": "用一条简短、平和的消息帮用户结束今天。概述明天的日程和需要提前准备的早间安排，再温和地提醒一次，给今天未完成的事情收个尾。如果没有连接日历，只送上一句友好的晚安问候，附上明天的天气。"
+    }
+  },
+  "learn-daily": {
+    "en": {
+      "title": "Daily learning drip",
+      "description": "One bite-sized lesson a day on a topic you want to learn, building progressively over time.",
+      "prompt": "Teach the user one bite-sized lesson about: Spanish vocabulary. Build on earlier lessons so it progresses rather than repeating. Keep it to a couple of short paragraphs with one concrete example, and end with a single question to check understanding."
+    },
+    "zh": {
+      "title": "每日一课",
+      "description": "每天用一小节课，循序渐进地学习你感兴趣的主题。",
+      "prompt": "给用户上一节简短的西班牙语词汇课。承接之前的课程，逐步深入，避免重复。用两个短段落讲清楚，举一个具体的例子，最后只提一个问题，检查用户是否理解。"
+    }
+  },
+  "on-this-day": {
+    "en": {
+      "title": "On-this-day discovery",
+      "description": "A daily dose of curiosity: a notable historical event, fact, or word for the day.",
+      "prompt": "Give the user one interesting 'on this day in history' item for today — keep it short, surprising, and genuinely interesting. One or two sentences, no filler."
+    },
+    "zh": {
+      "title": "每日新知",
+      "description": "每天发现一件历史大事、一则趣闻或一个新词。",
+      "prompt": "给用户讲一件发生在历史上今天的事。选一件出人意料又确实有趣的事，只用一两句话，省去套话。"
+    }
+  },
+  "weekly-review": {
+    "en": {
+      "title": "Weekly review",
+      "description": "A weekly recap: what got done, what's still open, and what's coming up.",
+      "prompt": "Run the weekly-review-planning skill's procedure for the user: review the completed week and coming 1-2 weeks across connected calendar, tasks, notes, and email; surface commitments, stalled projects, and waiting items; build a capacity-aware plan for next week. Recommendations and drafts only — no mutations without approval. Keep the output in the skill's seven-section shape."
+    },
+    "zh": {
+      "title": "每周回顾",
+      "description": "回顾本周完成的事和尚未处理完的事项，了解接下来的安排。",
+      "prompt": "按 weekly-review-planning 技能的流程为用户做周回顾。结合已连接的日历、任务、笔记和邮件，回顾刚过去的一周，并查看未来一至两周的安排。列出已作出的承诺、停滞的项目和仍在等待的事项，根据可用时间和精力安排下周。只提供建议和草稿，未经批准不得更改任何内容。输出须保留该技能规定的七个部分。"
+    }
+  },
+  "meal-plan": {
+    "en": {
+      "title": "Weekly meal plan",
+      "description": "A weekly meal plan plus a consolidated grocery list, tuned to your diet and how much time you have to cook.",
+      "prompt": "Build the user a meal plan for the coming week: dinner only per day, suited to a no restrictions diet and roughly quick cooking effort. Include a consolidated grocery list grouped by aisle. Keep blueprints simple and skimmable."
+    },
+    "zh": {
+      "title": "每周膳食计划",
+      "description": "结合饮食偏好和下厨时间安排一周餐食，附上合并后的购物清单。",
+      "prompt": "为用户安排未来一周的晚餐。没有饮食限制，选择能快速做好的菜。附上一份合并后的购物清单，按超市货架区域分组。计划要简明，方便扫读。"
+    }
+  },
+  "important-mail": {
+    "en": {
+      "title": "Important-mail monitor",
+      "description": "Check your inbox periodically and ping you ONLY about mail that actually needs attention.",
+      "prompt": "Check the user's inbox for new messages since the last run. Surface ONLY mail matching: needs a reply today, is from my manager or family, or mentions a deadline. Score candidates with the urgency classifier and deliver only what clears the bar; if nothing does, respond with [SILENT]. Requires a connected mail source; if none is configured, explain how to connect one and stop."
+    },
+    "zh": {
+      "title": "重要邮件提醒",
+      "description": "定期检查收件箱，只在确实需要处理时提醒你。",
+      "prompt": "检查用户收件箱中自上次运行以来收到的新邮件。只考虑需要今天回复、来自用户上司或家人，或提到截止时间的邮件。用紧急程度分类器给候选邮件打分，只推送达到阈值的邮件。若没有邮件达标，只回复 [SILENT]。此任务需要已连接的邮件来源。如果尚未配置，请说明如何连接，然后停止。"
+    }
+  },
+  "custom-reminder": {
+    "en": {
+      "title": "Custom reminder",
+      "description": "A recurring reminder in your own words, on your schedule.",
+      "prompt": "Remind the user: take a break and stretch"
+    },
+    "zh": {
+      "title": "自定义提醒",
+      "description": "按你设定的时间，用你自己的话定期提醒。",
+      "prompt": "提醒用户休息一下，伸展身体。"
+    }
+  },
+  "news-digest": {
+    "en": {
+      "title": "Topic news digest",
+      "description": "A recurring digest on a topic you care about — deduped against what was already sent, so only genuinely new items land.",
+      "prompt": "Search the web for new and noteworthy items about: AI and technology. Dedupe against what you sent in previous runs — only include genuinely new developments. Deliver a tight digest of at most 5 bullets, each one line with a link. If nothing new since last run, respond with [SILENT]."
+    },
+    "zh": {
+      "title": "主题新闻摘要",
+      "description": "定期汇总你关注的主题，排除已发送的消息，只推送新进展。",
+      "prompt": "在网上搜索有关「人工智能与科技」的新近重要消息。与之前各次发送的内容去重，只收录真正的新进展。用不超过 5 条要点写成简报，每条占一行并附链接。若自上次运行以来没有新进展，只回复 [SILENT]。"
+    }
+  },
+  "bill-renewal-watch": {
+    "en": {
+      "title": "Bills & renewals reminder",
+      "description": "A heads-up before a recurring payment, subscription renewal, or due date — so nothing auto-charges by surprise.",
+      "prompt": "Remind the user about an upcoming payment or renewal: my streaming subscription renews soon. Phrase it as an actionable heads-up (e.g. 'review or cancel before it renews'), not just a notification. One short message."
+    },
+    "zh": {
+      "title": "账单与续费提醒",
+      "description": "在定期付款、订阅续费或到期日前提醒你，避免意外自动扣款。",
+      "prompt": "用一条短消息提醒用户，流媒体订阅即将续费。给出可采取的具体行动，例如“请在续费前核对或取消订阅”。"
+    }
+  },
+  "price-watch": {
+    "en": {
+      "title": "Price & availability watch",
+      "description": "Watch an exact product, flight, hotel, or listing and alert when your price or availability condition is met.",
+      "prompt": "Load the product-price-monitor skill and run the tick for this watch: a product URL or exact flight/hotel/listing description. Alert condition: the all-in price drops below my target. Compare the normalized all-in price/availability against stored state, suppress duplicate alerts, and never overwrite last-known-good state with a failed fetch. If no condition is met, respond with [SILENT]. On the first run, execute the skill's setup phase first: pin the exact item, verify one live fetch, and write the watch contract state file."
+    },
+    "zh": {
+      "title": "价格与供应监测",
+      "description": "盯住指定商品、航班、酒店或其他在售项目，价格或供应情况符合条件时提醒你。",
+      "prompt": "加载 product-price-monitor 技能，根据商品网址或对航班、酒店、在售项目的精确描述执行本轮监测。当含全部费用的总价降至我的目标价以下时提醒我。将含费总价或供应情况标准化，再与已保存的状态比较，避免重复提醒。抓取失败时，绝不能覆盖上一次成功获取的有效状态。若未满足任何提醒条件，只回复 [SILENT]。首次运行时，先执行该技能的初始化步骤，明确要监测的具体对象，验证一次实时抓取，并写入监测约定的状态文件。"
+    }
+  },
+  "competitor-watch": {
+    "en": {
+      "title": "Competitor news watch",
+      "description": "Track named companies for material news — launches, pricing, funding, filings — with a cited digest.",
+      "prompt": "Load the competitor-news-monitor skill and run the tick for this watch: companies two or three competitors, by canonical name; event categories product launches, pricing changes, funding, partnerships, executive moves, incidents. Collect incrementally from the last cutoff, deduplicate by underlying event, score materiality against the watch contract, and deliver a cited digest of material events only. If there are no material events, respond with [SILENT]. On the first run, execute the skill's setup phase first: freeze the watchlist, build source coverage, and write the watch contract state file."
+    },
+    "zh": {
+      "title": "竞品动态监测",
+      "description": "跟踪指定公司的产品发布、定价、融资和监管申报等重大动态，生成附来源的摘要。",
+      "prompt": "加载 competitor-news-monitor 技能，按标准名称跟踪两三家竞争对手的动态，关注的事件类别为「产品发布、价格调整、融资、合作、高管变动、突发事件」。从上次截止点开始增量收集，按同一事件去重，依据监测约定评估重要性并打分。只汇总重大事件，注明来源后发送。若没有重大事件，只回复 [SILENT]。首次运行时，先执行该技能的初始化步骤，固定监测名单，建立覆盖这些公司的信息源清单，并写入监测约定的状态文件。"
+    }
+  },
+  "habit-checkin": {
+    "en": {
+      "title": "Habit check-in",
+      "description": "A recurring nudge to keep a habit on track and reflect on whether you did it.",
+      "prompt": "Nudge the user about their habit: 20 minutes of reading. Ask whether they did it today, keep it warm and non-judgmental, and offer a one-line word of encouragement. One short message."
+    },
+    "zh": {
+      "title": "习惯打卡",
+      "description": "定期提醒你坚持习惯，回想今天有没有做到。",
+      "prompt": "提醒用户坚持阅读 20 分钟，问问今天做到了吗，再用一句话鼓励用户。语气温暖，不作评判。只发一条短消息。"
+    }
+  },
+  "hydration-move": {
+    "en": {
+      "title": "Hydration & movement nudge",
+      "description": "A periodic nudge during the day to drink water, stand up, and stretch.",
+      "prompt": "Send the user a brief, friendly nudge to drink some water, stand up, and stretch for a moment. Vary the wording each time so it doesn't feel robotic. One short line."
+    },
+    "zh": {
+      "title": "喝水与活动提醒",
+      "description": "白天定时提醒你喝水、起身和伸展身体。",
+      "prompt": "用一句简短、亲切的话提醒用户喝点水、站起来伸展一下。每次换个说法，让语气自然。整条消息只写一行。"
+    }
+  },
+  "gratitude-journal": {
+    "en": {
+      "title": "Gratitude & reflection prompt",
+      "description": "A gentle evening prompt to reflect on the day and note what went well.",
+      "prompt": "Send the user a short, warm reflection prompt for the end of the day — invite them to note one thing that went well, one thing they are grateful for, and one small win. If they reply, acknowledge it kindly. One message."
+    },
+    "zh": {
+      "title": "感恩与反思",
+      "description": "晚上温和地提醒你回顾一天，记下顺利的事。",
+      "prompt": "在一天结束时给用户发一条简短、温暖的消息，邀请用户回顾今天，记下一件顺利的事、一件心怀感激的事和一个小小的成就。如果用户回复，请友善地回应。只发一条消息。"
+    }
+  }
+}

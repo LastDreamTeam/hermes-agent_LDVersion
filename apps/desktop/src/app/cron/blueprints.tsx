@@ -49,11 +49,13 @@ export function blueprintSlotHelp(field: AutomationBlueprintField): string | und
 // shared DeliverSelect, so it's not rendered here.
 export function BlueprintSlotControl({
   field,
+  fieldText,
   id,
   onChange,
   value
 }: {
   field: AutomationBlueprintField
+  fieldText: (text: string) => string
   id: string
   onChange: (next: string) => void
   value: string
@@ -67,7 +69,7 @@ export function BlueprintSlotControl({
         <SelectContent>
           {field.options.map(option => (
             <SelectItem key={option} value={option}>
-              {option}
+              {fieldText(option)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -83,7 +85,7 @@ export function BlueprintSlotControl({
     <Input
       id={id}
       onChange={event => onChange(event.target.value)}
-      placeholder={field.help || field.label}
+      placeholder={fieldText(field.help || field.label)}
       type="text"
       value={value}
     />

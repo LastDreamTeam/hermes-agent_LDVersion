@@ -372,7 +372,7 @@ CATALOG: list[AutomationBlueprint] = [
             BlueprintSlot(
                 name="recurrence", type="weekdays", label="Repeat on",
                 default="monday",
-                options=tuple(WEEKDAY_PRESETS.keys()),
+                options=(*WEEKDAY_PRESETS, "monday"),
             ),
             _DELIVER,
         ],
@@ -694,6 +694,14 @@ _DAY_TO_DOW = {
 }
 
 
+def _recurrence_presets(blueprint: AutomationBlueprint) -> dict[str, str]:
+    """Only built-ins that explicitly offer a named day may use it alongside the shared presets."""
+    slot = _slot(blueprint, "recurrence")
+    if blueprint.plugin or not slot:
+        return WEEKDAY_PRESETS
+    return WEEKDAY_PRESETS | {day: _DAY_TO_DOW[day] for day in slot.options if day in _DAY_TO_DOW}
+
+
 def _resolve_schedule(blueprint: AutomationBlueprint, values: dict[str, Any]) -> str:
     """Fill the schedule_template placeholders from resolved slot values."""
     sched = blueprint.schedule_template
@@ -717,11 +725,12 @@ def _resolve_schedule(blueprint: AutomationBlueprint, values: dict[str, Any]) ->
     if "{dow}" in sched:
         if "recurrence" in values:
             preset = str(values.get("recurrence", "everyday")).lower()
-            if preset not in WEEKDAY_PRESETS:
+            presets = _recurrence_presets(blueprint)
+            if preset not in presets:
                 raise BlueprintFillError(
-                    f"unknown recurrence {preset!r} — one of {', '.join(WEEKDAY_PRESETS)}"
+                    f"unknown recurrence {preset!r} — one of {', '.join(presets)}"
                 )
-            repl["dow"] = WEEKDAY_PRESETS[preset]
+            repl["dow"] = presets[preset]
         elif "day" in values:
             day = str(values.get("day", "")).lower()
             if day not in _DAY_TO_DOW:

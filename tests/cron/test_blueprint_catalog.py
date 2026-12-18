@@ -76,6 +76,26 @@ class TestScheduleResolution:
         )
         assert spec["schedule"] == "0 14 * * 1-5"
 
+    def test_competitor_watch_prefills_its_monday_schedule_and_skill(self):
+        from cron.blueprint_catalog import blueprint_prefill
+
+        watch = get_blueprint("competitor-watch")
+        recurrence = next(slot for slot in watch.slots if slot.name == "recurrence")
+        assert recurrence.default in recurrence.options
+        spec = blueprint_prefill(watch)
+        assert spec is not None
+        assert spec["schedule"] == "0 9 * * 1"
+        assert spec["skills"] == ["competitor-news-monitor"]
+        assert "[SILENT]" in spec["prompt"]
+        assert fill_blueprint(watch, {"recurrence": "weekdays"})["schedule"] == "0 9 * * 1-5"
+
+    def test_monday_does_not_expand_other_recurrence_choices(self):
+        from dataclasses import replace
+
+        plugin = replace(get_blueprint("competitor-watch"), plugin="demo", key="demo:competitor-watch")
+        for blueprint in (get_blueprint("custom-reminder"), plugin):
+            with pytest.raises(BlueprintFillError, match="unknown recurrence"):
+                fill_blueprint(blueprint, {"recurrence": "monday"})
 
 
 class TestValidation:

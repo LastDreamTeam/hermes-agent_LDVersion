@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
+import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
@@ -117,7 +118,7 @@ function LocationProbe() {
   return <span data-testid="location">{`${location.pathname}${location.search}`}</span>
 }
 
-function renderPage(path = '/cron', { strict = false } = {}) {
+function renderPage(path = '/cron', { strict = false, locale = '' } = {}) {
   const page = (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
@@ -127,7 +128,15 @@ function renderPage(path = '/cron', { strict = false } = {}) {
     </QueryClientProvider>
   )
 
-  return render(strict ? <StrictMode>{page}</StrictMode> : page)
+  const localized = locale ? (
+    <I18nProvider configClient={null} initialLocale={locale}>
+      {page}
+    </I18nProvider>
+  ) : (
+    page
+  )
+
+  return render(strict ? <StrictMode>{localized}</StrictMode> : localized)
 }
 
 const heading = () => screen.getByRole('heading', { level: 1 })
@@ -671,6 +680,46 @@ describe('creating a routine', () => {
       expect.objectContaining({ deliver: 'local', schedule: '0 9 * * 1-5', skills: ['google-workspace'] }),
       { profile: 'default' }
     )
+  })
+
+  it('finds a Chinese template by either language and seeds an editable draft without changing the catalog', async () => {
+    const zh = routinesCopy('zh')
+    const reminder: AutomationBlueprint = {
+      ...workday,
+      category: 'general',
+      description: 'A recurring reminder in your own words, on your schedule.',
+      key: 'custom-reminder',
+      prefill: {
+        deliver: 'origin',
+        name: 'Custom reminder',
+        prompt: 'Remind the user: take a break and stretch',
+        schedule: '0 14 * * *'
+      },
+      source: 'builtin',
+      title: 'Custom reminder'
+    }
+    api.getAutomationBlueprints.mockResolvedValue({ blueprints: [reminder, inbox] })
+    renderPage('/cron', { locale: 'zh-CN' })
+    act(() => openRoutineSheet({ mode: 'create', profile: 'default' }))
+    const dialog = within(await screen.findByRole('dialog', { name: zh.createTitle }))
+    fireEvent.click(dialog.getByRole('radio', { name: new RegExp(zh.template) }))
+    const search = dialog.getByPlaceholderText(zh.searchTemplates)
+    await dialog.findByRole('button', { name: /自定义提醒/ })
+
+    for (const value of ['通用 自定义', 'custom reminder', '自己的话']) {
+      fireEvent.change(search, { target: { value } })
+      expect(dialog.getByRole('button', { name: /自定义提醒/ })).toBeTruthy()
+      expect(dialog.queryByText(inbox.title)).toBeNull()
+    }
+
+    fireEvent.click(dialog.getByRole('button', { name: /自定义提醒/ }))
+    expect(dialog.getByText(zh.fromTemplate('自定义提醒'))).toBeTruthy()
+    expect(dialog.getByDisplayValue('自定义提醒')).toBeTruthy()
+    const instruction = dialog.getByLabelText(zh.instruction) as HTMLTextAreaElement
+    expect(instruction.value).toContain('伸展身体')
+    fireEvent.change(instruction, { target: { value: '休息五分钟' } })
+    expect(instruction.value).toBe('休息五分钟')
+    expect(reminder.prefill?.prompt).toBe('Remind the user: take a break and stretch')
   })
 
   it.each(['resolve', 'reject', 'replace'])('ignores a delayed paused lookup after opening another sheet (%s)', async outcome => {

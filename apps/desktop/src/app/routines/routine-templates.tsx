@@ -6,8 +6,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type { AutomationBlueprint } from '@/hermes'
 import { useI18n } from '@/i18n'
 
+import { localizedBlueprint } from '../cron/blueprint-copy'
+
 import { capitalized } from './routine-schedule'
-import { type RoutinesCopy, useRoutinesCopy } from './routines-copy'
+import { type RoutinesCopy, routinesCopy, useRoutinesCopy } from './routines-copy'
 
 /** The catalog's own categories first, in this order; a plugin's own ones follow by name. */
 const CATEGORY_ORDER = ['daily', 'weekly', 'email', 'general']
@@ -18,12 +20,21 @@ const isKnown = (category: string): category is KnownCategory => CATEGORY_ORDER.
 
 /** Templates by category, each matching every word of the search in its title, description or
  *  category. Pure, so the order and the search are tested as data. */
-export function templateGroups(templates: readonly AutomationBlueprint[], query: string): [string, AutomationBlueprint[]][] {
+export function templateGroups(
+  templates: readonly AutomationBlueprint[],
+  query: string,
+  locale = 'en'
+): [string, AutomationBlueprint[]][] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const groups = new Map<string, AutomationBlueprint[]>()
+  const { templateCategories } = routinesCopy(locale)
 
   for (const template of templates) {
-    const text = `${template.title} ${template.description} ${template.category}`.toLowerCase()
+    const { title, description } = localizedBlueprint(template, locale)
+    const category = isKnown(template.category) ? templateCategories[template.category] : template.category
+    const text = [template.title, template.description, template.category, title, description, category]
+      .join(' ')
+      .toLowerCase()
 
     if (words.every(word => text.includes(word))) {
       groups.set(template.category, [...(groups.get(template.category) ?? []), template])
@@ -49,8 +60,9 @@ export function RoutineTemplates({ failed, loading, onPick, onRetry, templates }
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const [query, setQuery] = useState('')
-  const groups = templateGroups(templates, query)
-  const categoryLabel = (category: string) => (isKnown(category) ? copy.templateCategories[category] : capitalized(category, locale))
+  const groups = templateGroups(templates, query, locale)
+  const categoryLabel = (category: string) =>
+    isKnown(category) ? copy.templateCategories[category] : capitalized(category, locale)
 
   return (
     <div className="routines-templates">
@@ -81,12 +93,21 @@ export function RoutineTemplates({ failed, loading, onPick, onRetry, templates }
           {groups.map(([category, items]) => (
             <section aria-label={categoryLabel(category)} className="routines-templates-group" key={category}>
               <h3>{categoryLabel(category)}</h3>
-              {items.map(template => (
-                <button className="routines-template" key={template.key} onClick={() => onPick(template)} type="button">
-                  <span className="routines-template-title">{template.title}</span>
-                  <span className="routines-template-description">{template.description}</span>
-                </button>
-              ))}
+              {items.map(template => {
+                const { title, description } = localizedBlueprint(template, locale)
+
+                return (
+                  <button
+                    className="routines-template"
+                    key={template.key}
+                    onClick={() => onPick(template)}
+                    type="button"
+                  >
+                    <span className="routines-template-title">{title}</span>
+                    <span className="routines-template-description">{description}</span>
+                  </button>
+                )
+              })}
             </section>
           ))}
         </div>

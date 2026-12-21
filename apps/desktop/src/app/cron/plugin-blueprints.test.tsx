@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AutomationBlueprint, CronJob } from '@/hermes'
-import { TRANSLATIONS } from '@/i18n'
+import { I18nProvider, TRANSLATIONS, useI18n } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
+
+import translations from './blueprints.zh.json'
 
 const hermes = vi.hoisted(() => ({
   getAutomationBlueprints: vi.fn(),
@@ -63,14 +65,26 @@ const builtinBlueprint: AutomationBlueprint = {
   title: 'Morning briefing'
 }
 
-function renderView() {
+function renderView(locale = 'en') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  let i18n: ReturnType<typeof useI18n>
 
-  return render(
-    <QueryClientProvider client={client}>
-      <CronView onClose={() => {}} />
-    </QueryClientProvider>
+  function Controls() {
+    i18n = useI18n()
+
+    return null
+  }
+
+  render(
+    <I18nProvider configClient={null} initialLocale={locale}>
+      <QueryClientProvider client={client}>
+        <Controls />
+        <CronView onClose={() => {}} />
+      </QueryClientProvider>
+    </I18nProvider>
   )
+
+  return () => act(() => i18n.setLocale('en'))
 }
 
 beforeEach(() => {
@@ -94,6 +108,70 @@ afterEach(() => {
 })
 
 describe('plugin-registered automation blueprints', () => {
+  it('searches both titles and preserves edited slots and raw enum values when switching languages', async () => {
+    const { en, zh } = translations['news-digest']
+    const digest: AutomationBlueprint = {
+      ...builtinBlueprint,
+      key: 'news-digest',
+      title: en.title,
+      description: en.description,
+      prefill: { name: en.title, prompt: en.prompt, schedule: '0 18 * * 1-5', deliver: 'origin' },
+      fields: [
+        {
+          name: 'topic',
+          type: 'text',
+          label: 'What topic?',
+          help: 'a subject, product, person, or search phrase',
+          default: 'AI and technology',
+          optional: false,
+          options: []
+        },
+        {
+          name: 'recurrence',
+          type: 'weekdays',
+          label: 'Repeat on',
+          help: '',
+          default: 'weekdays',
+          optional: false,
+          options: ['weekdays', 'weekends']
+        }
+      ]
+    }
+    hermes.getAutomationBlueprints.mockResolvedValue({ blueprints: [digest, pluginBlueprint] })
+    const switchToEnglish = renderView('zh')
+    await screen.findByText(zh.title)
+    const search = screen.getByLabelText(TRANSLATIONS.zh.cron.search)
+
+    for (const value of [zh.title, en.title, zh.description, en.description]) {
+      fireEvent.change(search, { target: { value } })
+      expect(screen.getByText(zh.title)).toBeTruthy()
+      expect(screen.queryByText(pluginBlueprint.title)).toBeNull()
+    }
+
+    fireEvent.click(screen.getByText(zh.title))
+    expect(await screen.findByText(zh.description)).toBeTruthy()
+    expect(screen.getByLabelText('重复周期').textContent).toContain('周一至周五')
+    const topic = screen.getByLabelText('关注主题')
+    expect(topic.getAttribute('placeholder')).toBe('主题、产品、人物或搜索词')
+    fireEvent.change(topic, { target: { value: '天文' } })
+    await switchToEnglish()
+    expect(screen.getByLabelText('What topic?')).toBe(screen.getByDisplayValue('天文'))
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule it' }))
+    await waitFor(() =>
+      expect(hermes.instantiateAutomationBlueprint).toHaveBeenCalledWith(
+        { blueprint: 'news-digest', values: { topic: '天文', recurrence: 'weekdays' } },
+        'work'
+      )
+    )
+  })
+
+  it('leaves plugin titles, descriptions and field labels alone in Chinese', async () => {
+    renderView('zh')
+    fireEvent.click(await screen.findByText(pluginBlueprint.title))
+    expect(await screen.findByText(pluginBlueprint.description)).toBeTruthy()
+    expect(screen.getByLabelText('What time?')).toBeTruthy()
+  })
+
   it('lists the plugin blueprint with its plugin label and instantiates it into the scoped profile', async () => {
     renderView()
 

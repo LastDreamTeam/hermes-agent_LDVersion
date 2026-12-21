@@ -49,8 +49,8 @@ export const UPDATE_HOSTS = [
   'releases.astral.sh'
 ]
 
-// Loopback, RFC 1918 and mDNS names never go through a remote proxy. curl (git)
-// and uv read the CIDR entries; urllib and npm match the names.
+// Loopback, RFC 1918, Tailscale CGNAT/MagicDNS and mDNS names never go through a remote proxy.
+// curl (git) and uv read the CIDR entries; urllib and npm match the names.
 export const LOCAL_BYPASS = [
   'localhost',
   '127.0.0.1',
@@ -59,7 +59,9 @@ export const LOCAL_BYPASS = [
   '10.0.0.0/8',
   '172.16.0.0/12',
   '192.168.0.0/16',
-  '.local'
+  '100.64.0.0/10',
+  '.local',
+  '.ts.net'
 ]
 
 function pacKind(answer: string): [string, string] {

@@ -66,6 +66,9 @@ def no_proxy_entries(no_proxy_value: str | None = None) -> list[str]:
 # NO_PROXY in both casings, so children get the entries appended; in-process dials pass
 # ``proxy=None`` when the host is loopback.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Tailscale private addresses (RFC 6598 CGNAT and MagicDNS) must bypass HTTP proxies.
+TAILSCALE_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
+TAILSCALE_BYPASS = ("100.64.0.0/10", ".ts.net")
 
 
 def is_loopback_host(host: str | None) -> bool:
@@ -74,6 +77,21 @@ def is_loopback_host(host: str | None) -> bool:
     host = str(host or "").strip().lower().strip("[]")
     ip = _ip_or_none(host)
     return host == "localhost" or (ip is not None and ip.is_loopback)
+
+
+def is_tailscale_host(host: str | None) -> bool:
+    """True for Tailscale MagicDNS (``*.ts.net``) and RFC 6598 CGNAT literals (``100.64.0.0/10``)."""
+    cleaned = str(host or "").strip().lower().rstrip(".").strip("[]")
+    if not cleaned:
+        return False
+    if cleaned.endswith(".ts.net") and len(cleaned) > len(".ts.net"):
+        return True
+    ip = _ip_or_none(cleaned)
+    if ip is None:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return isinstance(ip, ipaddress.IPv4Address) and ip in TAILSCALE_CGNAT
 
 
 def loopback_connect_kwargs(url: str) -> dict:
@@ -134,12 +152,17 @@ def no_proxy_entry_matches(entry: str, host: str, port: int | None = None) -> bo
 def should_bypass_proxy(
     target_hosts: str | list[str] | tuple[str, ...] | set[str] | None, *, no_proxy_value: str | None = None,
 ) -> bool:
-    """True when NO_PROXY (the environment, or ``no_proxy_value``) matches at least one target
-    host (a URL, ``host:port`` or bare host)."""
-    entries = no_proxy_entries(no_proxy_value)
-    if not entries or not target_hosts:
+    """True when Tailscale private bypass or NO_PROXY (the environment, or ``no_proxy_value``)
+    matches at least one target host (a URL, ``host:port`` or bare host)."""
+    if not target_hosts:
         return False
     candidates = [target_hosts] if isinstance(target_hosts, str) else list(target_hosts)
+    parsed_targets = [split_host_port(str(candidate)) for candidate in candidates]
+    if any(is_tailscale_host(host) for host, _ in parsed_targets):
+        return True
+    entries = no_proxy_entries(no_proxy_value)
+    if not entries:
+        return False
     return any(
         host and any(no_proxy_entry_matches(entry, host, port) for entry in entries)
-        for host, port in map(split_host_port, map(str, candidates)))
+        for host, port in parsed_targets)

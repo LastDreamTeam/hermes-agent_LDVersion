@@ -16,6 +16,7 @@ from utils.env import (
     is_truthy_value,
     normalize_proxy_env_vars,
     normalize_proxy_url,
+    refresh_stale_windows_loopback_proxy,
     sanitize_no_proxy_entries,
     TRUTHY_STRINGS,
 )
@@ -93,6 +94,7 @@ __all__ = [
     "publish_new_file",
     "racy_content_digest",
     "read_json_or_empty",
+    "refresh_stale_windows_loopback_proxy",
     "restore_file_mode",
     "restore_file_owner",
     "rmtree_readonly",

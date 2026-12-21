@@ -1006,11 +1006,32 @@ def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
     # The plugin publication worker imports auth without HTTPX installed.
     factory = httpx.Client
     if isinstance(factory, type) and hasattr(factory, "_transport_for_url"):
+        from utils.env import refresh_stale_windows_loopback_proxy
+
         class _LoopbackDirectClient(factory):
             def _transport_for_url(self, url: httpx.URL) -> httpx.BaseTransport:
                 if url.scheme == "http" and is_loopback_host(url.host):
                     return self._transport
                 return super()._transport_for_url(url)
+
+            def send(self, request: httpx.Request, *args: Any, **kwargs: Any) -> httpx.Response:
+                try:
+                    return super().send(request, *args, **kwargs)
+                except (httpx.ConnectError, httpx.ProxyError):
+                    if (
+                        kwargs.get("stream")
+                        or (request.url.scheme == "http" and is_loopback_host(request.url.host))
+                        or not refresh_stale_windows_loopback_proxy()
+                    ):
+                        raise
+                    # Safe to retry once: the stale local proxy refused TCP connect before any
+                    # request bytes reached the remote Portal.
+                    with factory(
+                        timeout=httpx.Timeout(timeout_seconds),
+                        headers={"Accept": "application/json"},
+                        verify=verify,
+                    ) as retry_client:
+                        return retry_client.send(request, *args, **kwargs)
 
         factory = _LoopbackDirectClient
     return factory(timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"}, verify=verify)

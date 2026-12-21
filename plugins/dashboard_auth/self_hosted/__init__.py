@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
+from utils.env import refresh_stale_windows_loopback_proxy
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
     JSON_HEADERS,
@@ -212,14 +213,23 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
 
     def _fetch_discovery(self) -> dict[str, Any]:
         url = f"{self._issuer}/.well-known/openid-configuration"
+        def _get_once() -> httpx.Response:
+            return httpx.get(url, headers=JSON_HEADERS, timeout=_DISCOVERY_TIMEOUT_SEC, follow_redirects=True)
+
         try:
             # follow_redirects=True: many IDPs answer discovery with a 3xx (Authentik
             # canonicalises .well-known; proxies upgrade http→https) and httpx defaults to
             # not following. The token/revocation POSTs deliberately do NOT follow
             # redirects (they carry an auth code / refresh token).
-            response = httpx.get(url, headers=JSON_HEADERS, timeout=_DISCOVERY_TIMEOUT_SEC, follow_redirects=True)
+            response = _get_once()
         except httpx.RequestError as exc:
-            raise ProviderError(f"OIDC discovery unreachable: {exc}") from exc
+            if refresh_stale_windows_loopback_proxy():
+                try:
+                    response = _get_once()
+                except httpx.RequestError as retry_exc:
+                    raise ProviderError(f"OIDC discovery unreachable: {retry_exc}") from retry_exc
+            else:
+                raise ProviderError(f"OIDC discovery unreachable: {exc}") from exc
         if response.status_code != 200:
             raise ProviderError(f"OIDC discovery returned {response.status_code} for {url!r}")
         # Resolved-origin pin: the document only counts as the IDP's when the url that

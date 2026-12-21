@@ -180,12 +180,22 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
 
 
 def _request_with(url: str, accept: str, token: str | None) -> str:
+    from utils.env import refresh_stale_windows_loopback_proxy
+
     headers = {"Accept": accept, "User-Agent": "hermes-update-check"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=10) as response:
-        return response.read(2 * 1024 * 1024).decode("utf-8-sig").strip()
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.read(2 * 1024 * 1024).decode("utf-8-sig").strip()
+    except urllib.error.HTTPError:
+        raise
+    except urllib.error.URLError:
+        if not refresh_stale_windows_loopback_proxy():
+            raise
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.read(2 * 1024 * 1024).decode("utf-8-sig").strip()
 
 
 def _local_proxy_hint() -> str:

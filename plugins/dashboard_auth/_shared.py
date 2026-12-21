@@ -23,6 +23,7 @@ import httpx
 from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
     classify_jwks_lookup_error)
+from utils.env import refresh_stale_windows_loopback_proxy
 
 _log = logging.getLogger(__name__)
 
@@ -230,10 +231,19 @@ def exchange_token(
     ``token_key`` or non-bearer ``token_type`` raises ``ProviderError``. Redirects are
     deliberately NOT followed: the body carries an auth code / refresh token.
     """
+    def _post_once() -> httpx.Response:
+        return httpx.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
+
     try:
-        response = httpx.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
+        response = _post_once()
     except httpx.RequestError as exc:
-        raise ProviderError(f"{endpoint} unreachable: {exc}") from exc
+        if refresh_stale_windows_loopback_proxy():
+            try:
+                response = _post_once()
+            except httpx.RequestError as retry_exc:
+                raise ProviderError(f"{endpoint} unreachable: {retry_exc}") from retry_exc
+        else:
+            raise ProviderError(f"{endpoint} unreachable: {exc}") from exc
     if response.status_code == 400:
         error_code = parse_json_body(response).get("error", "invalid_request")
         raise bad_request_exc(f"{idp} rejected token request: {error_code}")
@@ -294,9 +304,15 @@ def make_jwks_client(jwks_url: str) -> Any:
             try:
                 return super().fetch_data()
             except PyJWKClientConnectionError as exc:
-                self._failure = str(exc)
+                final_exc = exc
+                if refresh_stale_windows_loopback_proxy():
+                    try:
+                        return super().fetch_data()
+                    except PyJWKClientConnectionError as retry_exc:
+                        final_exc = retry_exc
+                self._failure = str(final_exc)
                 self._retry_at = time.monotonic() + JWKS_FAILURE_BACKOFF_SECONDS
-                raise
+                raise final_exc from None
 
     return _BackoffJWKClient(
         jwks_url, cache_keys=True, lifespan=JWKS_CACHE_SECONDS,

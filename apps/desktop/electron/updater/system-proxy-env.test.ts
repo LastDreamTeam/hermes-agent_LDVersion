@@ -98,10 +98,19 @@ describe('update child proxy env from the system proxy (#123387)', () => {
     })
   })
 
-  it('bypasses loopback, private ranges and .local names a PAC sends direct', async () => {
+  it('bypasses loopback, private ranges, Tailscale and .local names a PAC sends direct', async () => {
     const env = await systemProxyEnv({}, pac({ 'github.com': 'PROXY 10.0.0.7:7890' }), ['github.com'])
 
-    for (const entry of ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1', '.local']) {
+    for (const entry of [
+      '127.0.0.0/8',
+      '10.0.0.0/8',
+      '172.16.0.0/12',
+      '192.168.0.0/16',
+      '100.64.0.0/10',
+      '::1',
+      '.local',
+      '.ts.net'
+    ]) {
       expect(env.NO_PROXY?.split(',')).toContain(entry)
     }
   })

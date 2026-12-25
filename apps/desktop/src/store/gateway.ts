@@ -963,7 +963,7 @@ async function gatewayForProfile(
     throw error
   }
 
-  return { gateway: entry.gateway, key, release, scopeProfile: false }
+  return { gateway: entry.gateway, key, release, scopeProfile: entry.connection?.sharedRemote === true }
 }
 
 /** Send a gateway RPC through a named Desktop profile without foregrounding it. A global-remote route
@@ -1094,9 +1094,14 @@ export async function requestGatewayForAgent<T>(
   try {
     await openSecondaryForRequest(entry, spawnPriority)
 
+    // A sharedRemote secondary connects to one host-scoped remote gateway serving
+    // every profile of that connection, so RPCs must carry the route's profile
+    // explicitly just like primary-shared routes do.
+    const routedParams = entry.connection?.sharedRemote ? { ...params, profile: key } : params
+
     const result = await (timeoutMs === undefined && signal === undefined
-      ? entry.gateway.request<T>(method, params)
-      : entry.gateway.request<T>(method, params, timeoutMs, signal))
+      ? entry.gateway.request<T>(method, routedParams)
+      : entry.gateway.request<T>(method, routedParams, timeoutMs, signal))
 
     g.dialFailures.delete(entry.scope)
     onServed?.(entry.gateway)

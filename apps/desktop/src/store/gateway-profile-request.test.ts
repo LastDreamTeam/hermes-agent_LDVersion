@@ -1089,4 +1089,42 @@ describe('session-owner calls for a profile on the shared local host backend (#1
       vi.useRealTimers()
     }
   })
+
+  it('scopes non-session RPCs with the target profile on a sharedRemote secondary gateway (#65)', async () => {
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' })
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      connectionId,
+      mode: connectionId === 'local' ? 'local' : 'remote',
+      port: connectionId === 'local' ? 4243 : 9119,
+      profile,
+      sharedRemote: connectionId !== 'local'
+    }))
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      getConnection: vi.fn(async (profile: null | string) => ({ mode: 'local', port: 4242, profile, token: 't' })),
+      getConnectionFor,
+      getGatewayWsUrlFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+        ok: true as const,
+        wsUrl: `ws://${connectionId}/${profile}`
+      }))
+    }
+
+    await requestGatewayForAgent('remote-host', 'worker', 'inbox.list', { limit: 200 })
+    await requestGatewayForAgent('remote-host', 'analyst', 'inbox.list', { limit: 200 })
+    await requestGatewayForAgent('remote-host', 'worker', 'inbox.read', { read: true, session_id: 's1' })
+    await requestGatewayForAgent('remote-host', 'worker', 'inbox.list', { limit: 200, profile: 'wrong' })
+    await requestGatewayForAgent('local', 'worker', 'inbox.list', { limit: 200 })
+
+    expect(secondaryGateways).toHaveLength(5)
+    expect(secondaryGateways[0].request).toHaveBeenCalledWith('inbox.list', { limit: 200, profile: 'worker' })
+    expect(secondaryGateways[1].request).toHaveBeenCalledWith('inbox.list', { limit: 200, profile: 'analyst' })
+    expect(secondaryGateways[2].request).toHaveBeenCalledWith('inbox.read', {
+      read: true,
+      session_id: 's1',
+      profile: 'worker'
+    })
+    expect(secondaryGateways[3].request).toHaveBeenCalledWith('inbox.list', { limit: 200, profile: 'worker' })
+    expect(secondaryGateways[4].request).toHaveBeenCalledWith('inbox.list', { limit: 200 })
+  })
 })

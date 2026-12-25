@@ -46,6 +46,9 @@ test('fromFallback uses the all-zero placeholder commit', () => {
     dirty: false,
     source: 'fallback'
   })
+})
+
+test('isFallbackCommit recognises the all-zero placeholder commit', () => {
   assert.equal(isFallbackCommit(FALLBACK_COMMIT), true)
   assert.equal(isFallbackCommit('a'.repeat(40)), false)
 })

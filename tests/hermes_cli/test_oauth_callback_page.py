@@ -63,6 +63,10 @@ def test_render_oauth_callback_page_includes_nous_girl_card_and_themes():
     assert "<script" not in html_text.lower()
 
 
+def test_packaged_brand_artwork_is_found_and_embedded():
+    assert "data:image/png;base64," in render_oauth_callback_page(heading="Connected.")
+
+
 def test_render_oauth_callback_page_escapes_untrusted_inputs_and_normalizes_status():
     xss = '<script>alert("xss")</script>'
     html_text = render_oauth_callback_page(

@@ -234,12 +234,18 @@ def _local_proxy_hint() -> str:
 
 def _git_proxy_hint(stderr: str) -> str:
     """Give Git's separate proxy failure without forwarding remote URLs or raw stderr."""
-    local = re.search(r"failed to connect to (localhost|127\.0\.0\.1|\[::1\]|::1)(?: port |:)(\d{1,5})\b",
-                      stderr, re.IGNORECASE)
+    # Newer curl names the destination first and may omit the proxy port entirely.
+    # Only display a literal loopback endpoint, never the destination or raw proxy text.
+    via = re.search(r"failed to connect to \S+ over proxy\s+", stderr, re.IGNORECASE)
+    loopback = r"(localhost|127\.0\.0\.1|\[::1\]|::1)"
+    route = via or re.search(r"failed to connect to (?=" + loopback + r"(?: port |:))", stderr, re.IGNORECASE)
     proxy_error = r"could not resolve proxy|proxy connect|connect tunnel failed|proxy authentication required"
-    if not local and not re.search(proxy_error, stderr, re.IGNORECASE):
+    if not route and not re.search(proxy_error, stderr, re.IGNORECASE):
         return ""
-    endpoint = f"（{local[1]} 端口 {local[2]}）" if local else ""
+    address = stderr[route.end():] if route else ""
+    local = re.match(loopback + r"(?:(?: port |:)([0-9]{1,5}))?(?=\s|$)", address, re.IGNORECASE)
+    port = f" 端口 {local[2]}" if local and local[2] else ""
+    endpoint = f"（{local[1]}{port}）" if local else ""
     return f"git ls-remote 代理连接失败{endpoint}，请检查 Git 的 http.proxy 和 remote.origin.proxy 设置。"
 
 

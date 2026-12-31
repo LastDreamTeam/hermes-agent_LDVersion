@@ -19,6 +19,7 @@ from tools.builtin.files.search import (
     _extract_unreadable_paths,
     _is_permission_only_error,
     _parse_search_context_line,
+    _parse_search_output,
 )
 from tools.builtin.files import tool as file_tool
 from tools.builtin.files.tool import search_tool
@@ -326,15 +327,30 @@ def test_context_rows_quoting_dates_and_times_keep_their_own_path_and_line(tmp_p
         pytest.skip(f"{tool} not installed")
     root = tmp_path / (".logs" if engine == "pruned" else "logs")
     root.mkdir()
+    if os.name == "nt":
+        # Colons denote NTFS streams. Keep the time-shaped basename on disk
+        # and check literal colons independently in the wire format below.
+        name = name.replace(":", "-")
     text = ["2026-12-24 10:32:11 start", "10:32:12 hit", "at db-1:5432: retry 7-8-9", "", "10:32:13 hit", "x-5-y:6:z"]
     (root / name).write_text("\n".join(text) + "\n", encoding="utf-8")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     ops.shell.has_command = lambda cmd, cwd=None: cmd in {tool, "find"}
 
     rows = ops.search("hit", path=str(root), target="content", context=1).matches
-    assert [(m.path, m.line_number, m.content) for m in rows] == [
+    # Native ripgrep can append a backslash to a forward-slash drive path.
+    assert [(os.path.normpath(m.path), m.line_number, m.content) for m in rows] == [
         (str(root / name), n, line) for n, line in enumerate(text, 1)]
     assert [m.is_context for m in rows] == [True, False, True, True, False, True]
+
+
+def test_context_rows_quoting_colons_in_a_remote_filename():
+    path = "/logs/run-12:30:45.log"
+    result = ExecuteResult(stdout=f"{path}\x001-2026-12-24 10:32:11 start\n{path}\x002:10:32:12 hit\n")
+    rows = _parse_search_output(result, "content", limit=5, offset=0, context=1).matches
+    assert [(m.path, m.line_number, m.content, m.is_context) for m in rows] == [
+        (path, 1, "2026-12-24 10:32:11 start", True),
+        (path, 2, "10:32:12 hit", False),
+    ]
 
 
 def _rg_files_env(version: str = "ripgrep 14.1.1\n", rg_path: str = "/usr/bin/rg", files_reply=None):

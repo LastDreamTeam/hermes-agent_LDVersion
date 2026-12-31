@@ -15,7 +15,7 @@ import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
@@ -26,6 +26,7 @@ from pm.user_facing import copies as terminal_tool_dirs
 from terminal_backends.environment import env_uses_host_filesystem
 from terminal_backends.local import (
     _IS_WINDOWS,
+    _bash_safe_path,
     _kill_process_group_posix,
     _make_run_env,
     _msys_to_windows_path,
@@ -1178,15 +1179,18 @@ class Searcher:
             return False
         return root == home or common == root
 
-    def _filter_hidden_descendants(self, paths: list[str], root: Path) -> list[str]:
+    def _filter_hidden_descendants(self, paths: list[str], root: str) -> list[str]:
         """Drop hidden descendants while allowing an explicit hidden search root."""
-        normalized_root = root.resolve()
+        # find echoes its shell operand (/c/... in Git Bash). Compare that spelling
+        # lexically so a remote path never resolves against the gateway filesystem.
+        normalized_root = PurePosixPath(_bash_safe_path(root))
         filtered = []
         for item_path in paths:
+            item = PurePosixPath(item_path)
             try:
-                rel_parts = Path(item_path).resolve().relative_to(normalized_root).parts
+                rel_parts = item.relative_to(normalized_root).parts
             except ValueError:
-                rel_parts = Path(item_path).parts
+                rel_parts = item.parts
             if any(part not in {".", ".."} and part.startswith(".") for part in rel_parts):
                 continue
             filtered.append(item_path)
@@ -1218,6 +1222,14 @@ class Searcher:
         if native_git:
             base = _msys_to_windows_path(root)
             check_paths = [os.path.relpath(_msys_to_windows_path(p), base).replace("\\", "/") for p in paths]
+        elif not posixpath.isabs(root):
+            # find echoes the relative operand, but git -C has already entered it.
+            # Strip that prefix once without resolving '..' on the gateway.
+            prefix = PurePosixPath(root)
+            check_paths = [
+                item.relative_to(prefix).as_posix() if item.is_relative_to(prefix) else item.as_posix()
+                for item in map(PurePosixPath, paths)
+            ]
         result = self.shell.run(
             f"git -c core.fsmonitor=false -c core.quotePath=false -C {escaped_root} check-ignore --stdin",
             cwd=lookup_cwd, timeout=10,
@@ -1301,7 +1313,7 @@ class Searcher:
             # An explicitly selected hidden root keeps its (hidden) subtree;
             # any other hidden descendants stay invisible, matching rg.
             if self._root_under_hidden_dir(path):
-                dirs = self._filter_hidden_descendants(dirs, Path(path))
+                dirs = self._filter_hidden_descendants(dirs, path)
             dirs = self._filter_gitignored_paths(dirs, path)
         return self._sort_paths_by_mtime(dirs)[:fetch_limit], limit_reason
 

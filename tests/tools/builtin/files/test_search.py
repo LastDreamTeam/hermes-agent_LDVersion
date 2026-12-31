@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -368,6 +369,30 @@ def _rg_files_env(version: str = "ripgrep 14.1.1\n", rg_path: str = "/usr/bin/rg
     return _StubSearchEnv(resp)
 
 
+@pytest.mark.platforms("windows")
+def test_windows_gateway_keeps_remote_ripgrep_roots():
+    """A POSIX SSH target can have a real /d/ directory, even on a Windows gateway."""
+    root = "/d/remote/repo"
+    env = _rg_files_env(files_reply=lambda cmd: {"output": f"{root}/hit.py\n", "returncode": 0})
+    ops = ShellFileOperations(env)
+    result = ops.search("*.py", path=root, target="files")
+    assert result.files == [f"{root}/hit.py"]
+    # The directory supplement uses Git separately. Check the operand given to rg itself.
+    argv = shlex.split(next(cmd for cmd in env.commands if "--files" in cmd))
+    assert argv[argv.index("--") + 1] == root
+
+
+@pytest.mark.platforms("windows")
+def test_remote_windows_find_keeps_children_of_an_explicit_hidden_root():
+    """A Windows device runs find through Bash even though rg takes a drive path."""
+    env = _rg_files_env()
+    env.uses_windows_native_paths = True
+    ops = ShellFileOperations(env)
+    visible = "/d/.repo/kept_dir"
+    paths = [visible, "/d/.repo/.hidden/nested_dir"]
+    assert ops.searcher._filter_hidden_descendants(paths, r"D:\.repo") == [visible]
+
+
 @pytest.mark.parametrize("engine", ["rg", "find"])
 def test_bounded_filename_total_is_serialized_as_a_lower_bound(engine, monkeypatch):
     listing = [f"/repo/file-{index:03}.py" for index in range(200)]
@@ -628,7 +653,9 @@ def test_find_and_rg_budget_timeout_sigpipe_and_engine_errors(tmp_path):
     assert parsed == ("dir/file-12-name.py", 8, "context here")
 
 
-def test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers(tmp_path):
+@pytest.mark.parametrize("dirname", ["repo", ".repo"])
+def test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers(tmp_path, dirname):
+    """Find keeps the chosen root even if hidden, and Git filters ignored descendants."""
     # Pure permission diagnostic classification & path extraction.
     assert _is_permission_only_error("rg: /a/locked: Permission denied (os error 13)")
     assert not _is_permission_only_error("rg: regex parse error")
@@ -637,15 +664,17 @@ def test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers(tmp_path):
     # Real git repo: .gitignore honored and core.fsmonitor never executed.
     if shutil.which("git") is None:
         return
-    repo = tmp_path / "repo"
+    repo = tmp_path / dirname
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     marker = tmp_path / "fsmon_ran"
-    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", f"touch {marker}"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor",
+                    f"touch {shlex.quote(marker.as_posix())}"], check=True)
     (repo / ".gitignore").write_text("ignored_dir/\n忽略 目录_dir/\n", encoding="utf-8")
     (repo / "ignored_dir").mkdir()
     (repo / "忽略 目录_dir").mkdir()
     (repo / "kept_dir").mkdir()
+    (repo / ".hidden" / "nested_dir").mkdir(parents=True)
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(repo)), cwd=str(repo))
     r = ops.search("*_dir", path=str(repo), target="files")
@@ -663,6 +692,24 @@ def test_git_ignore_keeps_remote_msys_shaped_paths_on_windows():
         if "check-ignore" in command:
             assert kwargs["stdin_data"] == f"{hidden}\n{visible}"
             return {"returncode": 0, "output": hidden + "\n"}
+        return {"returncode": 0, "output": ""}
+
+    ops = ShellFileOperations(_StubSearchEnv(respond))
+    assert ops.searcher._filter_gitignored_paths([hidden, visible], root) == [visible]
+
+
+@pytest.mark.parametrize("root", [".", "repo", "./outer/child repo", "../outer/./child repo/", "outer/sub/../repo"])
+def test_remote_check_ignore_is_relative_to_git_cwd(root):
+    """A relative find operand must not be repeated inside the selected Git worktree."""
+    hidden, visible = f"{root}/ignored dir", f"{root}/repo/kept"
+
+    def respond(command, kwargs):
+        """Simulate a root-anchored ignore rule in the selected repository."""
+        assert "core.fsmonitor=false" in command and f"-C '{root}'" in command
+        if "check-ignore" in command:
+            # Preserve the nested 'repo' component even when the root is also named repo.
+            assert kwargs["stdin_data"] == "ignored dir\nrepo/kept"
+            return {"returncode": 0, "output": "ignored dir\n"}
         return {"returncode": 0, "output": ""}
 
     ops = ShellFileOperations(_StubSearchEnv(respond))

@@ -480,7 +480,9 @@ class Shell:
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
         is accepted by every layer. The device running the binary can differ from the gateway."""
-        if getattr(self.env, "uses_windows_native_paths", _IS_WINDOWS) and arg:
+        # Only host-backed commands inherit the gateway OS. A POSIX SSH or
+        # container root such as /d/repo must reach remote rg verbatim.
+        if getattr(self.env, "uses_windows_native_paths", _IS_WINDOWS and self.host_fs) and arg:
             arg = msys_drive_to_windows(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
 

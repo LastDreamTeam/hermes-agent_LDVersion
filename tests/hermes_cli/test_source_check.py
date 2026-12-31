@@ -589,7 +589,17 @@ def test_the_desktop_probe_entry_never_resolves_external_secret_sources(installa
     assert resolved == []
 
 
-def test_branch_tip_reports_separate_proxy_failures_without_credentials(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("git_error", "endpoint"), [
+    ("Failed to connect to 127.0.0.1 port 7102", "（127.0.0.1 端口 7102）"),
+    ("Failed to connect to github.com:443 over proxy 127.0.0.1 after 2091 ms: Could not connect to server",
+     "（127.0.0.1）"),
+    ("Failed to connect to github.com:443 over proxy [::1]:7102 after 12 ms", "（[::1] 端口 7102）"),
+    ("Failed to connect to github.com:443 over proxy localhost port 7102 after 12 ms", "（localhost 端口 7102）"),
+    ("Failed to connect to github.com:443 over proxy person:private@proxy.example after 12 ms", ""),
+    ("Failed to connect to localhost:1234@proxy.example after 12 ms", ""),
+])
+def test_branch_tip_reports_separate_proxy_failures_without_credentials(monkeypatch, tmp_path, git_error, endpoint):
+    """Report the two failed routes separately even when Git omits the proxy port."""
     from hermes_cli import source_check
 
     def refused(*args):
@@ -601,13 +611,14 @@ def test_branch_tip_reports_separate_proxy_failures_without_credentials(monkeypa
     monkeypatch.setenv("HTTPS_PROXY", "http://person:private@127.0.0.1:7101/")
     monkeypatch.setenv("NO_PROXY", "localhost")
     monkeypatch.setattr(source_check, "_request", refused)
-    error = "fatal: unable to access 'https://private@github.com/': Failed to connect to 127.0.0.1 port 7102"
+    error = f"fatal: unable to access 'https://private@github.com/': {git_error}"
     monkeypatch.setattr(source_check, "remote_git_run",
                         lambda *a, **kw: subprocess.CompletedProcess([], 128, "", error))
     tip, missing, message = source_check._branch_tip("fixture/fork", "main_ld", tmp_path, "git")
     assert tip is None and not missing
     assert "HTTPS_PROXY" in message and "127.0.0.1:7101" in message
-    assert "git ls-remote" in message and "7102" in message
+    assert f"git ls-remote 代理连接失败{endpoint}，" in message
+    assert "proxy.example" not in message and "443" not in message and "1234" not in message
     assert "person" not in message and "private" not in message
     assert not source_check._git_proxy_hint("fatal: repository 'https://github.com/org/proxy' not found")
     monkeypatch.setenv("NO_PROXY", "*")

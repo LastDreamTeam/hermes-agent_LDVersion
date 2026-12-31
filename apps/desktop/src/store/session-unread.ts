@@ -25,6 +25,7 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
+import { primaryConnectionId } from './session-copy'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 // Cycle (session-states imports this module): read these only inside functions.
@@ -184,9 +185,8 @@ const onScreenIds = (): string[] =>
 
 const isOnScreen = (row: SessionInfo, ids: readonly string[]): boolean => ids.some(id => isSelected(row, id))
 
-/** The focused tab's own owner profile, when *id* is that tab and it names one: a same-id
- *  session in another profile must not be acked in its place. */
-function focusedTileOwner(id: string): null | string {
+/** A focused tab may identify both a machine and a profile. Older tabs name only the profile. */
+function focusedTileOwner(id: string): null | { connectionId?: string; profile: string } {
   if (!$focusedSessionIsTile.get() || $focusedStoredSessionId.get() !== id) {
     return null
   }
@@ -194,7 +194,7 @@ function focusedTileOwner(id: string): null | string {
   const tile = $sessionTiles.get().find(t => t.storedSessionId === id)
   const owner = (tile?.ownerRoute?.targetProfile || tile?.ownerRoute?.profile || tile?.ownerProfile || '').trim()
 
-  return owner ? normalizeProfileKey(owner) : null
+  return owner ? { connectionId: tile?.ownerRoute?.connectionId, profile: normalizeProfileKey(owner) } : null
 }
 
 /** The persistence bucket a row belongs to — its OWN profile, never the live
@@ -979,7 +979,7 @@ function readOnBackendSinceActivity(row: SessionInfo): boolean {
 function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
-  const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id) ?? resolveSelectedOwnerProfile(id) }))
+  const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id)?.profile ?? resolveSelectedOwnerProfile(id) }))
   const seen = $sessionSeenCounts.get()
   let next: null | SeenCounts = null
 
@@ -1178,11 +1178,20 @@ function rehydrateFromDiskOnce(): void {
  *  tab names its own owner. Main's is *route*, else its recorded routes: when those disagree, nothing says
  *  whose chat it is and none is read. With no route at all, any row of that id may be the opened one. */
 export function isOwnedByOpenedChat(row: SessionInfo, id: string, route?: null | SessionOwnerRoute): boolean {
+  // A copied profile can have the same chat id on two machines. The read PATCH must follow the
+  // same owner as the transcript, even when a local copy happens to be listed first.
+  const connection = row.connection_id?.trim() || primaryConnectionId()
   const tile = focusedTileOwner(id)
-  const routes = route ? [route] : getSessionOwnerHints(id)
-  const owners = tile ? [tile] : routes.map(owner => normalizeProfileKey(owner.targetProfile || owner.profile))
 
-  return owners.every(owner => owner === profileKeyForRow(row))
+  if (tile) {
+    return tile.profile === profileKeyForRow(row) && (!tile.connectionId || tile.connectionId === connection)
+  }
+
+  const routes = route ? [route] : getSessionOwnerHints(id)
+
+  return routes.every(
+    owner => owner.connectionId === connection && normalizeProfileKey(owner.targetProfile || owner.profile) === profileKeyForRow(row)
+  )
 }
 
 /** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */
@@ -1192,7 +1201,8 @@ export function isFocusedChat(row: SessionInfo): boolean {
   return (
     Boolean(id) &&
     isSelected(row, id) &&
-    profileKeyForRow(row) === (focusedTileOwner(id!) ?? resolveSelectedOwnerProfile(id!))
+    isOwnedByOpenedChat(row, id!) &&
+    profileKeyForRow(row) === (focusedTileOwner(id!)?.profile ?? resolveSelectedOwnerProfile(id!))
   )
 }
 

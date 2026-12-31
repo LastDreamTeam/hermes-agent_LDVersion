@@ -4,10 +4,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 const selection = vi.hoisted(() => ({ locale: 'en' }))
 vi.mock('@hermes/plugin-sdk', async () => {
-  const { TRANSLATIONS } = await import('@/i18n/catalog')
+  const { TEST_CATALOGS } = await import('@/i18n/catalogs.test-util')
   return {
     ...await (await import('./group-test-utils')).pluginSdkMock({}),
-    useI18n: () => ({ locale: selection.locale, t: TRANSLATIONS[selection.locale as keyof typeof TRANSLATIONS] }),
+    useI18n: () => ({ locale: selection.locale, t: TEST_CATALOGS[selection.locale as keyof typeof TEST_CATALOGS] }),
     Tip: ({ children, label }: { children: ReactNode; label: string }) => <div title={label}>{children}</div>
   }
 })

@@ -389,6 +389,19 @@ class JwtOAuthProvider(DashboardAuthProvider):
     ``_refresh_request(refresh_token) -> (form_data, extra_headers)``;
     ``_session(token, refresh_token, claims) -> Session``."""
 
+    @staticmethod
+    def _get_discovery_document(url: str, *, timeout: float) -> httpx.Response:
+        """Retry an issuer's public metadata GET once after a verified local proxy change."""
+        def fetch() -> httpx.Response:
+            return httpx.get(url, headers=JSON_HEADERS, timeout=timeout, follow_redirects=True)
+
+        try:
+            return fetch()
+        except httpx.RequestError:
+            if not refresh_stale_windows_loopback_proxy():
+                raise
+            return fetch()
+
     _jwks_client: Any = None
     _client_id: str = ""
 

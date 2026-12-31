@@ -1,7 +1,6 @@
 """Environment values: truthy strings, numeric env vars, and proxy env var normalization."""
 
 import errno
-import ipaddress
 import logging
 import os
 import re

@@ -562,31 +562,34 @@ class SQLiteHostedRoomRepository:
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None,
                     read_only: bool = False) -> None:
-        if read_only:
-            # The epoch and owner must be from the same committed generation.
-            # A deferred read in WAL mode does not queue behind unrelated writers.
-            with translated(), self._store.holder()._read_ctx() as conn:
-                conn.execute("BEGIN")
-                try:
-                    _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False)
-                finally:
-                    conn.execute("ROLLBACK")
-            return
-        with translated():
-            self._store.holder()._execute_write(
-                lambda conn: _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False))
+        # All owner checks are read-only. Fence the epoch and read the owner in the same
+        # snapshot without waiting on an unrelated WAL writer. Keep the legacy keyword.
+        with translated(), self._store.holder()._read_ctx() as conn:
+            conn.execute("BEGIN")
+            try:
+                _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False)
+            finally:
+                conn.execute("ROLLBACK")
 
     # Binds the session's transport once; a different binding for the same session is refused.
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
         key = TRANSPORT_PREFIX + session_id
 
-        def persist(conn: sqlite3.Connection) -> None:
+        def bound(conn: sqlite3.Connection) -> bool:
             _epoch(conn, epoch)
             old = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
             if old is not None and old[0] != binding:
                 raise AuthorityRefusal('permission_denied')
-            conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (key, binding))
+            return old is not None
+
+        def persist(conn: sqlite3.Connection) -> None:
+            if not bound(conn):
+                conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, binding))
         with translated():
+            # Every request to a member binds first, several a second while its turn runs: only the first one writes.
+            with self._store.holder()._read_ctx() as conn:
+                if bound(conn):
+                    return
             self._store.holder()._execute_write(persist)
 
     # Titles and hides a room session; a title another session holds raises ``TitleConflict``.

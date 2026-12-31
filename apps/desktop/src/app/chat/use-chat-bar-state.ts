@@ -5,14 +5,19 @@ import { useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { quickModelOptions } from '@/lib/chat-runtime'
-import { currentModelCapabilities, currentModelDisplayName, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import {
+  currentModelCapabilities,
+  currentModelDisplayName,
+  findCatalogProvider,
+  modelOptionsQueryKey,
+  requestModelOptions
+} from '@/lib/model-options'
 
 import type { ChatBarState } from './composer/types'
 
 interface ChatBarStateOptions {
   activeGatewayProfile: string
   activeSessionId: null | string
-  contextSuggestions: ChatBarState['tools']['suggestions']
   currentModel: string
   currentProvider: string
   gateway: HermesGateway | null
@@ -29,7 +34,6 @@ interface ChatBarStateOptions {
 export function useChatBarState({
   activeGatewayProfile,
   activeSessionId,
-  contextSuggestions,
   currentModel,
   currentProvider,
   gateway,
@@ -65,9 +69,11 @@ export function useChatBarState({
   const caps = currentModelCapabilities(modelOptionsQuery.data, currentProvider, currentModel)
   const displayName = currentModelDisplayName(modelOptionsQuery.data, currentProvider, currentModel)
   const supportsReasoning = caps?.reasoning
+  const configuredEffort = caps?.configured_effort
   const supportsFast = caps ? Boolean(caps.fast) : undefined
   const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
   const contextWindow = caps?.context_window
+  const listedModels = findCatalogProvider(modelOptionsQuery.data?.providers ?? [], currentProvider)?.models
 
   return useMemo<ChatBarState>(
     () => ({
@@ -75,8 +81,10 @@ export function useChatBarState({
         model: currentModel,
         provider: currentProvider,
         canSwitch: gatewayOpen,
+        configuredEffort,
         contextWindow,
         displayName,
+        listedModels,
         loading: !gatewayOpen || (!currentModel && !currentProvider),
         modelMenuContent,
         quickModels,
@@ -87,8 +95,7 @@ export function useChatBarState({
       },
       tools: {
         enabled: true,
-        label: 'Add context',
-        suggestions: contextSuggestions
+        label: 'Add context'
       },
       voice: {
         enabled: true,
@@ -96,12 +103,13 @@ export function useChatBarState({
       }
     }),
     [
-      contextSuggestions,
+      configuredEffort,
       contextWindow,
       currentModel,
       currentProvider,
       displayName,
       gatewayOpen,
+      listedModels,
       modelMenuContent,
       quickModels,
       reasoningMenuContent,

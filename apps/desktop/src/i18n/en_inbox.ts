@@ -7,7 +7,7 @@ export const enInbox: InboxCopy = {
   loadFailed: "Couldn't load the inbox",
   emptyTitle: 'No results yet',
   emptyDesc:
-    "This Inbox shows results that this profile's scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs.",
+    "This Inbox shows results that scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs.",
   multiDesc: 'Results sent to Inbox by scheduled jobs on this connection, newest first.',
   running: 'Running',
   unread: 'Unread',

@@ -441,7 +441,7 @@ class TestWebServerEndpoints:
         db_path = get_hermes_home() / "state.db"
         with open_persistence(profile_scope(home=db_path.parent)) as seed:
             seed_session(seed, "unfixable", "cli")
-        monkeypatch.setattr(*drift_probe_seam(), lambda _conn, _home: "no such column: not_a_real_column")
+        monkeypatch.setattr(*drift_probe_seam(), lambda _conn: "no such column: not_a_real_column")
         before = db_path.read_bytes()
         for _ in range(2):
             with pytest.raises(HTTPException, match="schema") as caught:
@@ -457,7 +457,7 @@ class TestWebServerEndpoints:
 
         from fastapi import HTTPException
 
-        def corrupt_probe(_conn, _home):
+        def corrupt_probe(_conn):
             raise sqlite3.DatabaseError("database disk image is malformed")
 
         db_path = _seeded_store(tmp_path)
@@ -470,7 +470,7 @@ class TestWebServerEndpoints:
     def test_decode_error_never_triggers_writable_heal(self, tmp_path, monkeypatch):
         from fastapi import HTTPException
 
-        def undecodable_probe(_conn, _home):
+        def undecodable_probe(_conn):
             raise UnicodeDecodeError("utf-8", b"\x81", 0, 1, "invalid start byte")
 
         db_path = _seeded_store(tmp_path)
@@ -2180,7 +2180,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         assert contents == ["old q", "old a", "summary", "live q", "live a"]
 
     def test_get_session_messages_projects_and_dedupes_composite_carrier(self):
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             HISTORICAL_TASK_HEADING,
             SUMMARY_PREFIX,
             _MERGED_PRIOR_CONTEXT_HEADER,
@@ -3278,7 +3278,14 @@ class TestDenormalizeProviderSwitch:
     model string changes to one served by a different provider, the saved
     provider must follow it (issue #14058)."""
 
-    def test_vendor_slug_switches_off_non_aggregator_provider(self):
+    @pytest.fixture
+    def openrouter_flash(self, monkeypatch):
+        # Test routing and preservation of the model block against a fixed provider
+        # listing. The public catalog can retire older models between test runs.
+        monkeypatch.setattr("hermes_cli.models.fetch_api_models",
+                            lambda *args, **kwargs: ["google/gemini-2.5-flash"])
+
+    def test_vendor_slug_switches_off_non_aggregator_provider(self, openrouter_flash):
         """ollama-local + a vendor/model slug → switch to openrouter and drop
         the stale local base_url (the issue's exact repro)."""
         from hermes_cli.web_server_config import _denormalize_config_from_web
@@ -3304,7 +3311,7 @@ class TestDenormalizeProviderSwitch:
         assert model.get("base_url") != "http://localhost:11434/v1"
 
 
-    def test_context_length_override_survives_provider_switch(self):
+    def test_context_length_override_survives_provider_switch(self, openrouter_flash):
         """An explicit context-length override must persist alongside a
         provider switch."""
         from hermes_cli.web_server_config import _denormalize_config_from_web

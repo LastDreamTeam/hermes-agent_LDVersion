@@ -24,15 +24,16 @@ import {
   $inboxLoaded,
   $inboxLoadError,
   $inboxSources,
-  type InboxItem,
+  type InboxRow,
   markInboxItemRead,
-  type OwnedInboxItem,
+  openConnectionInbox,
   refreshInbox
 } from '@/store/inbox'
 import { notifyError } from '@/store/notifications'
 import { $profilesByConnection, profileLabel } from '@/store/profile'
-import { forgetSessionOwnerHintsForSession, requestSessionResume, sessionOwnerRouteFromRow } from '@/store/session'
+import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -43,7 +44,10 @@ import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
-type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
+type InboxRun = Pick<
+  SessionInfo,
+  'connection_id' | 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'
+>
 
 type InboxViewProps = React.ComponentProps<'section'>
 
@@ -51,12 +55,13 @@ type InboxViewProps = React.ComponentProps<'section'>
  *  (writable: the first reply continues it). A running item is open and NOT
  *  scheduler-owned, which `isResumableCronRun` reads as view-only: the server
  *  converts only a finished item, so a live composer would just fail on send. */
-export function inboxRun(item: InboxItem, profile: string): InboxRun {
+export function inboxRun(item: InboxRow): InboxRun {
   return {
+    connection_id: item.connectionId ?? undefined,
     ended_at: item.running ? null : item.delivered_at,
     id: item.session_id,
     last_active: item.delivered_at,
-    profile,
+    profile: item.profile,
     scheduler_owned: false,
     source: 'cron'
   }
@@ -129,27 +134,26 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
 
   useRefreshHotkey(() => void refresh())
 
-  useEffect(() => {
-    void refreshInbox()
-  }, [])
+  useEffect(openConnectionInbox, [])
 
-  const open = (item: OwnedInboxItem) => {
+  const open = (item: InboxRow) => {
     if (item.connectionId !== ($activeConnectionId.get() ?? null) || !$inboxItems.get().includes(item)) {
       return
     }
 
-    const ownerRoute = sessionOwnerRouteFromRow({
-      connection_id: item.connectionId ?? undefined,
-      profile: item.profile
-    })
-    if (!canOpenSessionOwner(item.session_id, ownerRoute)) {
+    const run = inboxRun(item)
+    const ownerRoute = sessionOwnerRouteFromRow(run)
+
+    // Reject an already-open twin before changing its write gate, resume hint or watermark.
+    if (!canOpenSessionOwner(run.id, ownerRoute)) {
       return
     }
 
-    openCronRun(inboxRun(item, item.profile), id => {
+    openCronRun(run, id => {
       if (!ownerRoute) {
         forgetSessionOwnerHintsForSession(id)
       }
+
       requestSessionResume(id, ownerRoute)
       openSession(id, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
     })
@@ -204,7 +208,7 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
   const body =
     !items.length && loading ? (
       <PageLoader label={copy.loading} />
-    ) : loadError ? (
+    ) : loadError && !items.length ? (
       <div className="grid h-full place-items-center px-6">
         <ErrorState title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
@@ -244,7 +248,7 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
         )}
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
           {items.slice(0, limit).map(item => (
-            <li key={`${item.profile}:${item.session_id}`}>
+            <li key={item.key}>
               <RowButton
                 className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
                 onClick={() => open(item)}
@@ -277,6 +281,11 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
                     >
                       {item.job_name}
                     </span>
+                    {!multiple && (
+                      <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">
+                        {label(item.profile)}
+                      </span>
+                    )}
                     {item.running && (
                       <Badge size="xs" variant="warn">
                         {copy.running}
@@ -324,7 +333,7 @@ function ConnectionInbox({ connectionId, ...props }: InboxViewProps & { connecti
       {...props}
       searchHidden={items.length === 0}
       searchTrailingAction={refreshControl}
-      tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
+      tabs={[{ id: 'all', label: copy.title, meta: loaded && !loadError ? items.length : null }]}
     >
       {body}
     </PageSearchShell>

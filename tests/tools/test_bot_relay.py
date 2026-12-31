@@ -643,9 +643,13 @@ def test_a_mailbox_lock_that_cannot_be_taken_says_why(root, monkeypatch):
     (base / "roster.json.lock").mkdir()  # the real lock cannot open this
     (base / "outbox.lock").mkdir()
 
-    with pytest.raises(bot_relay.MailboxBusyError, match="^IsADirectoryError taking roster.json.lock"):
+    import os
+
+    # Windows reports opening a directory as a file as EACCES, POSIX as EISDIR.
+    error = "PermissionError" if os.name == "nt" else "IsADirectoryError"
+    with pytest.raises(bot_relay.MailboxBusyError, match=rf"^{error} taking roster\.json\.lock"):
         bot_relay.write_remote_roster(root, _rows(), DESKTOP_A)
-    with pytest.raises(bot_relay.MailboxBusyError, match="^IsADirectoryError taking outbox.lock"):
+    with pytest.raises(bot_relay.MailboxBusyError, match=rf"^{error} taking outbox\.lock"):
         bot_relay.claim_pending_envelopes(root, DESKTOP_A)
 
     class _Denied:

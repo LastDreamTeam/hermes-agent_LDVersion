@@ -8,7 +8,7 @@ import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
-import { TRANSLATIONS } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import { useI18n } from './context'
 import { ProfileI18nProvider as I18nProvider } from './profile-provider'
 import { resetAppLocaleRegistry } from './registry'
@@ -65,6 +65,27 @@ it.each([
   expect(api).toHaveBeenCalledTimes(2)
   expect(screen.getByTestId('locale').textContent).toBe(expected)
   expect(window.localStorage.getItem('hermes.desktop.locale.v1')).toBe(cached)
+})
+
+it('restores the cached boot language after the owning profile refuses a save', async () => {
+  const api = vi.fn(async (request: HermesApiRequest) => {
+    if (request.method === 'PUT') {
+      throw new Error('save refused')
+    }
+
+    return { display: { language: 'en' } }
+  })
+  window.hermesDesktop = { api } as never
+  render(
+    <I18nProvider>
+      <Probe />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(screen.getByTestId('locale').textContent).toBe('en'))
+  fireEvent.click(screen.getByText('Japanese'))
+  await waitFor(() => expect(screen.getByTestId('error').textContent).toBeTruthy())
+  expect(screen.getByTestId('locale').textContent).toBe('en')
+  expect(window.localStorage.getItem('hermes.desktop.locale.v1')).toBe('en')
 })
 
 // Regression for #113980: exercise the real provider, API origin binding and
@@ -325,5 +346,5 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
   expect(screen.getByTestId('save').textContent).toBe('저장')
 
   act(() => route('writer'))
-  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TRANSLATIONS.zh.common.save))
+  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TEST_CATALOGS.zh.common.save))
 })

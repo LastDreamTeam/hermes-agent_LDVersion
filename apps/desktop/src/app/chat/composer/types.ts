@@ -34,12 +34,16 @@ export interface ChatBarState {
     /** False when the catalog says the active model has no reasoning control;
      *  undefined while unknown (loading) so the pill stays put. */
     supportsReasoning?: boolean
+    /** The level `agent.reasoning_overrides` sets for this model: its default instead of the profile's. */
+    configuredEffort?: null | string
     supportsFast?: boolean
     supportsUltrafast?: boolean
     /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
     contextWindow?: null | number
     /** The endpoint's configured name for the active model (`model_names`); undefined = derive from the id. */
     displayName?: string
+    /** Every id the current provider's endpoint lists: what tells `<model>/<account>` from `<vendor>/<model>`. */
+    listedModels?: readonly string[]
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }

@@ -101,6 +101,10 @@ def canonical(monkeypatch, rig):
         actor = SimpleNamespace(profile_id="default")
         starting: asyncio.Event | None = None
         start_checked = asyncio.Event()
+        authority = SimpleNamespace(sessions={})  # a cold mount, before adoption
+
+        def serving_connection(self, params):
+            return self
 
         def awaits_profile_start(self, req, held):
             if req["params"].get("profile") == "other" and self.starting and not self.starting.is_set():
@@ -265,6 +269,7 @@ async def test_room_burst_cannot_bypass_fifo_capacity_during_mount(rig, canonica
         "prompt.cancel",
         "prompt.replace_queued",
         "prompt.steer_queued",
+        "prompt.send_queued_next",
     ],
 )
 async def test_control_verb_runs_while_a_long_handler_holds_the_lane(rig, method):

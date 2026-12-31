@@ -12,7 +12,11 @@ export function retireDesktopSharing() {
     try {
       const storage = window[area]
       // Snapshot names before removing any, since Storage may reorder its keys.
-      for (const key of Object.keys(storage)) {
+      const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index))
+      for (const key of keys) {
+        if (key === null) {
+          continue
+        }
         if (area === 'localStorage' && (key === pair || relay.test(key))) {
           writeKey(key, null)
         } else if (area === 'sessionStorage' && tab.test(key)) {

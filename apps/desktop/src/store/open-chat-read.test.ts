@@ -203,6 +203,43 @@ describe('the chat on screen stays read for the other devices', () => {
     expect(writes()).toEqual([false])
   })
 
+  it('follows the machine named by a focused tab when two copies share the same profile and id', () => {
+    const tile = `session-tile:${id}`
+    const remote = { connectionId: 'remote', profile: 'work' }
+    $sessionTiles.set([{ id: 't', ownerRoute: remote, storedSessionId: id } as never])
+    setSessions([row({ connection_id: 'local', last_read_at: 0, profile: 'work', unread: true })])
+    front('workspace', tile)
+    noteActiveTreeGroup('main')
+    front(tile, tile)
+    expect(writes()).toEqual([])
+    setSessions([row({ connection_id: 'remote', last_read_at: 0, profile: 'work', unread: true })])
+    // A manual unread flag is cleared only when the matching tab is opened again.
+    front('workspace', tile)
+    front(tile, tile)
+    expect(owners()).toEqual([remote])
+  })
+
+  it('opening a routine result reads only its machine, even with a same-id copy of the profile listed first', () => {
+    const remote = { connectionId: 'remote', profile: 'work' }
+    setSessions(['local', 'remote'].map(connection_id =>
+      row({ connection_id, last_read_at: 0, profile: 'work', source: 'cron', unread: true })
+    ))
+    requestSessionResume(id, remote)
+    setSelectedStoredSessionId(id)
+    expect(owners()).toEqual([remote])
+  })
+
+  it('leaves replies on another machine unread when the open chat has the same profile and id', () => {
+    const remote = { connectionId: 'remote', profile: 'work' }
+    requestSessionResume(id, remote)
+    setSessions([row({ connection_id: 'remote', profile: 'work' })])
+    setSelectedStoredSessionId(id)
+    setSessions([row({ connection_id: 'local', profile: 'work', message_count: 4, unread: true })])
+    expect(writes()).toEqual([])
+    setSessions([row({ connection_id: 'remote', profile: 'work', message_count: 4, unread: true })])
+    expect(owners()).toEqual([remote])
+  })
+
   it("reads only the opened agent's chat in main when another agent's shares its id", () => {
     // Main has no tab to name the owner, and alpha is listed first.
     listTwins()

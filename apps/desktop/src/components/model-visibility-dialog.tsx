@@ -64,6 +64,8 @@ interface ModelVisibilityDialogProps {
   open: boolean
   ownerConnectionId?: string
   profile?: string
+  /** Sends `model.options` to the listed owner when that is not the window's own. */
+  request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   sessionId?: string | null
 }
 
@@ -74,6 +76,7 @@ export function ModelVisibilityDialog({
   open,
   ownerConnectionId,
   profile = 'default',
+  request,
   sessionId
 }: ModelVisibilityDialogProps) {
   const { t } = useI18n()
@@ -90,7 +93,7 @@ export function ModelVisibilityDialog({
         catalog,
         gateway: gw,
         profile,
-        request: ownerModelOptionsRequest(gw, sessionId),
+        request: request ?? ownerModelOptionsRequest(gw, sessionId),
         sessionId
       }),
     enabled: open
@@ -135,7 +138,7 @@ export function ModelVisibilityDialog({
   const matches = (provider: ModelOptionProvider, model: string) =>
     !q ||
     foldIncludes(
-      `${model} ${provider.name} ${provider.slug} ${displayModelName(model)} ${provider.model_names?.[model] ?? ''}`,
+      `${model} ${provider.name} ${provider.slug} ${displayModelName(model, provider.models)} ${provider.model_names?.[model] ?? ''}`,
       q
     )
 
@@ -217,7 +220,7 @@ export function ModelVisibilityDialog({
                       const configuredName = provider.model_names?.[family.id]
                       const { name, tag } = configuredName
                         ? { name: configuredName, tag: '' }
-                        : modelDisplayParts(family.id)
+                        : modelDisplayParts(family.id, provider.models)
                       const key = modelVisibilityKey(provider.slug, family.id)
 
                       return (

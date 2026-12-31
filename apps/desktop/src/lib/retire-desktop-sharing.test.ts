@@ -28,9 +28,14 @@ it('retires only the old Bot plugin pair, relay leases and tab caches', () => {
 
   retireDesktopSharing()
   retireDesktopSharing()
-  expect(Object.keys(localStorage).sort()).toEqual(localKeep.sort())
-  expect(Object.keys(sessionStorage).sort()).toEqual(tabKeep.sort())
-  expect(localStorage.getItem('hermes:session')).toBe('original')
+  expect(localStorage.length).toBe(localKeep.length)
+  expect(sessionStorage.length).toBe(tabKeep.length)
+  for (const key of localKeep) {
+    expect(localStorage.getItem(key)).toBe('original')
+  }
+  for (const key of tabKeep) {
+    expect(sessionStorage.getItem(key)).toBe('original')
+  }
 })
 
 it('keeps the UI bootable and still retires the tab cache when local storage is blocked', () => {

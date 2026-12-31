@@ -7,7 +7,7 @@ import { $connection, $gatewayState } from '@/store/session'
 
 import { syncBackendLocalePacks } from './backend-packs'
 import { I18nProvider, readCachedOrPreferredLocale } from './context'
-import { unregisterAppLocaleSource } from './registry'
+import { resetLazyCatalogs, unregisterAppLocaleSource } from './registry'
 import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
 
 // Seed module-level runtime translations (e.g. RemoteDisplayBanner toast) before first paint
@@ -29,6 +29,7 @@ export function ProfileI18nProvider({ children }: { children: ReactNode }) {
     connection?.profile,
     profile
   ])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh the persisted preference once per profile or connection switch
   const preferredLocale = useMemo(() => readCachedOrPreferredLocale('zh'), [scopeKey])
 
   useBackendLocalePacks(scopeKey)
@@ -64,6 +65,15 @@ function useBackendLocalePacks(scopeKey: string): void {
   const gatewayState = useStore($gatewayState)
   const requested = useStore($requestedLocale)
   const open = gatewayState === 'open'
+
+  // The Webapp's language chunks come from this server: one that failed while it was away is asked
+  // for again when it answers.
+  useEffect(() => {
+    if (open) {
+      resetLazyCatalogs()
+    }
+  }, [open])
+
   // The scope the registry's backend layer came from.
   const layerScope = useRef<null | string>(null)
 

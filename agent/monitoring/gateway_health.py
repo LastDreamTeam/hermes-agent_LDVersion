@@ -291,22 +291,16 @@ def _platform_events(
     return out
 
 
-def _state_view(runtime: Optional[dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
-    """The raw states the transition builders compare; equal views can produce no event."""
-    return ((runtime or {}).get("gateway_state"),
-            {name: _dict_or_empty(data).get("state") for name, data in _platforms_of(runtime).items()})
-
-
 def emit_runtime_status_transition(previous: Optional[dict[str, Any]], current: dict[str, Any]) -> None:
     """Emit immediate content-free gateway events for runtime status changes.  Called by
     gateway.status.write_runtime_status after persisting; fully fail-open."""
     try:
-        if _state_view(previous) == _state_view(current):
-            # Most updates (heartbeats, in-flight counts) move no state: skip the profile/version
-            # lookups, which resolve paths on the caller's thread (often the gateway event loop).
-            return
-        ctx = dict(profile=_safe_profile(), version=_safe_version())
-        for ev in _lifecycle_events(previous, current, **ctx) + _platform_events(previous, current, **ctx):
+        def events(profile: str, version: str) -> list[GatewayHealthEvent | GatewayDiagnosticEvent]:
+            return [*_lifecycle_events(previous, current, profile=profile, version=version),
+                    *_platform_events(previous, current, profile=profile, version=version)]
+        if not events("", ""):
+            return  # every turn's count update: no transition, so no profile lookup (it resolves paths)
+        for ev in events(_safe_profile(), _safe_version()):
             emitter.emit(ev)
     except Exception:
         logger.debug("gateway runtime status transition emit failed", exc_info=True)

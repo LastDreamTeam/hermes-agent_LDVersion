@@ -29,6 +29,8 @@ from gateway.status_launcher import resolve_cli_launcher_names
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
+from gateway.status_pid_records import own_start_time, writer_stamp
+from gateway.status_served import without_previous_roster
 from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
@@ -162,10 +164,9 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
-    existing = _read_json_file(path)
-    if not isinstance(existing, dict):
-        return payload
-    return {**existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
+    existing = without_previous_roster(_read_json_file(path), payload.get("pid"), payload.get("start_time"))
+    return payload if existing is None else {
+        **existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
@@ -776,19 +777,6 @@ def _build_pid_record() -> dict:
     }
 
 
-_own_start_time: tuple[int, Optional[int]] = (0, None)  # (pid, start time) this process measured itself
-
-
-def _status_process_identity() -> dict:
-    """``_build_pid_record``'s fields a status update re-stamps, without its unused realpath and pidns.
-    The start time is read once per pid, never trusted from disk (a restarted container reuses pids)."""
-    global _own_start_time
-    pid = os.getpid()
-    if _own_start_time[0] != pid or _own_start_time[1] is None:
-        _own_start_time = (pid, _get_process_start_time(pid))
-    return {"pid": pid, "kind": _GATEWAY_KIND, "argv": _record_argv(), "start_time": _own_start_time[1]}
-
-
 def _get_code_identity_fields() -> dict[str, Any]:
     """Code identity of THIS process for ``gateway_state.json`` (restart picked up new code?).
     Lazy import keeps ``gateway.status`` free of ``hermes_cli`` at import time. Never raises.
@@ -1084,7 +1072,7 @@ def _prepare_runtime_status_update(
     error_code: Any = _UNSET, error_message: Any = _UNSET, needs_attention: Any = _UNSET,
     retrying_since: Any = _UNSET, served_profiles: Any = _UNSET, session_store: Any = _UNSET,
     parked_profiles: Any = _UNSET, multiplex_standalone_reason: Any = _UNSET,
-    platform_metrics: Any = _UNSET,
+    platform_metrics: Any = _UNSET, profile_routes: Any = _UNSET,
     ingress_url: Any = _UNSET, listener_base: Any = _UNSET, clear_profile_platforms: bool = False,
     drop_profile_platforms: Optional[str] = None, keep_platforms: Iterable[str] = (),
     load_existing: bool = True, reload_existing: bool = False,
@@ -1100,8 +1088,8 @@ def _prepare_runtime_status_update(
         # The module snapshot is only ever reassigned (never mutated in place) and
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
-        payload = copy.deepcopy(previous_payload)
-        current_record = _status_process_identity()
+        pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
+        payload = without_previous_roster(copy.deepcopy(previous_payload), pid, start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}
@@ -1112,7 +1100,7 @@ def _prepare_runtime_status_update(
                 if not isinstance(k, str) or ":" not in k
                 or (drop_prefix is not None and not k.startswith(drop_prefix)) or k in keep_platforms
             }
-        payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")})
+        payload.update(kind=_GATEWAY_KIND, pid=pid, argv=_record_argv(), start_time=start_time)
         payload["updated_at"] = _utc_now_iso()
         payload.update(_get_code_identity_fields())
         _apply_set_fields(payload, (
@@ -1124,7 +1112,7 @@ def _prepare_runtime_status_update(
             # Profiles the multiplexer could not serve, name -> reason; clients fail fast on them.
             ("parked_profiles", parked_profiles, lambda v: {str(k): str(r) for k, r in dict(v or {}).items()}),
             ("multiplex_standalone_reason", multiplex_standalone_reason, lambda v: str(v) if v else None),
-            ("session_store", session_store, _coerce_session_store),
+            ("session_store", session_store, _coerce_session_store), ("profile_routes", profile_routes, list),
         ))
         if platform is not _UNSET:
             platform_payload = copy.deepcopy(payload["platforms"].get(platform, {}))
@@ -1143,8 +1131,7 @@ def _prepare_runtime_status_update(
                 ("listener_base", listener_base, None),
             ))
             platform_payload.update(
-                updated_at=_utc_now_iso(), writer_pid=current_record["pid"],
-                writer_start_time=current_record["start_time"])
+                writer_stamp(pid, start_time), updated_at=_utc_now_iso())
             payload["platforms"][platform] = platform_payload
         _runtime_status_state = payload
         return path, payload, previous_payload
@@ -1310,6 +1297,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     from gateway.host_topology import host_gateway_topology
     from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+    from hermes_cli.profiles import profile_is_standalone
     from hermes_constants import get_default_hermes_root
     # The roster is matched by NAME, and the multiplexer only serves ``<default root>/profiles/<name>``:
     # a profile directory copied to another root (sandbox, restore-from-backup) keeps the name but is
@@ -1323,8 +1311,7 @@ def multiplexer_liveness_for_profile(profile_dir: Path) -> Optional[tuple[int, d
     if topology is not None and topology.serves(name):
         pid: Optional[int] = topology.pid
         launch_home = topology.home or launch_home
-    elif name != "default" and named_profile_served_by_running_multiplexer(name):
-        # Config-derived fallback for a record that predates ``served_profiles``.
+    elif name != "default" and not profile_is_standalone(profile_dir) and named_profile_served_by_running_multiplexer(name):
         pid = live_default_gateway_pid()
     else:
         return None
@@ -1522,7 +1509,7 @@ def acquire_scoped_lock(
 def _acquire_scoped_lock_at(
     lock_path: Path, scope: str, identity: str, metadata: Optional[dict[str, Any]]
 ) -> tuple[bool, Optional[dict[str, Any]]]:
-    from gateway.status_scoped_locks import _scoped_lock_record_is_stale
+    from gateway.status_scoped_locks import _publish_json_excl, _remove_dead_scoped_lock, _scoped_lock_record_is_stale
 
     make_user_dir(lock_path.parent, parents=True, exist_ok=True)
     # An existing lock this token may not read (left by an elevated gateway) must raise here:
@@ -1538,10 +1525,10 @@ def _acquire_scoped_lock_at(
     profile = _profile_label_for_home(_get_process_hermes_home())
     if profile:
         record["profile"] = profile
+    present = lock_path.exists()  # probed BEFORE the read: a lock published since is a rival's, not a leftover
     existing = _read_json_file(lock_path)
-    if existing is None and lock_path.exists():
-        # Empty/invalid JSON: previous process died between O_EXCL create and json.dump().
-        _unlink_quietly(lock_path)
+    if existing is None and present:
+        _remove_dead_scoped_lock(lock_path)  # empty/invalid JSON: a writer died mid-write
     if existing:
         existing_pid = _pid_from_record(existing)
         # Same live PID as this process: always self-reacquire. ``start_time`` is a PID-reuse guard for
@@ -1555,15 +1542,9 @@ def _acquire_scoped_lock_at(
             return True, existing
         if not _scoped_lock_record_is_stale(existing, existing_pid):
             return False, existing
-        # Rename to a tombstone instead of unlink(): with unlink()+O_EXCL two racing starters
-        # could both win. os.replace() lets exactly one claim it; a failed replace means another
-        # racer claimed it and O_EXCL below decides.
-        with contextlib.suppress(OSError):
-            tombstone = lock_path.with_name(lock_path.name + ".stale")
-            os.replace(lock_path, tombstone)
-            _unlink_quietly(tombstone)
+        _remove_dead_scoped_lock(lock_path)
     try:
-        _write_json_excl(lock_path, record)
+        _publish_json_excl(lock_path, record)
     except FileExistsError:
         return False, _read_json_file(lock_path)
     return True, None
@@ -1879,13 +1860,12 @@ def _terminate_verified_owner(
     return None
 
 
-def write_planned_stop_marker(target_pid: int) -> bool:
-    """Record that ``target_pid`` is being stopped intentionally: unexpected SIGTERM exits non-zero
-    so service managers revive the gateway; the CLI writes this first so a deliberate stop exits
-    cleanly."""
+def write_planned_stop_marker(target_pid: int, *, restart: bool = False) -> bool:
+    """Record that ``target_pid`` is being stopped intentionally (unexpected SIGTERM exits non-zero so
+    service managers revive the gateway); ``restart``: a CLI stop + start, so it drains as a restart."""
     return _write_marker(_get_planned_stop_marker_path(), {
         "target_pid": target_pid, "target_start_time": _get_process_start_time(target_pid),
-        "stopper_pid": os.getpid(), "written_at": _utc_now_iso(),
+        "stopper_pid": os.getpid(), "written_at": _utc_now_iso(), **({"restart": True} if restart else {}),
     })
 
 
@@ -1940,12 +1920,13 @@ def consume_planned_stop_marker_for_self() -> bool:
                                             keep=True, on_consume=update_pause_record.mark_stop_accepted)
 
 
-def planned_stop_marker_targets_self() -> bool:
-    """Non-destructive watcher probe: True when a live planned-stop marker names us. Never unlinks a
-    matching marker (the shutdown handler does the authoritative consume); malformed/expired ones
-    are still cleaned up; markers naming another PID are left alone."""
+def planned_stop_marker_targets_self(*, restart: bool = False) -> bool:
+    """Non-destructive watcher probe: True when a live planned-stop marker names us (``restart``: and it
+    asks for a restart, the CLI's stop + start). Never unlinks a matching marker (the shutdown handler
+    does the authoritative consume); malformed/expired ones are still cleaned up; others are left alone."""
     parsed = _read_live_pid_marker(_get_planned_stop_marker_path(), _PLANNED_STOP_MARKER_TTL_S)
-    return parsed is not None and _pid_marker_names_self(parsed[1], parsed[2])
+    wanted = not restart or parsed is not None and parsed[0].get("restart") is True
+    return parsed is not None and wanted and _pid_marker_names_self(parsed[1], parsed[2])
 
 
 def get_running_pid(

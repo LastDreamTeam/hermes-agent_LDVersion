@@ -11,6 +11,7 @@ Real store, authority, local session and ``AuthorityConnection.resume`` (tests/g
 import asyncio
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -19,6 +20,16 @@ from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_resume_omit_messages import _local_session, _resume
 
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")
+
+
+@pytest.fixture
+def ample_disk(monkeypatch):
+    # A low-disk notice can legitimately advance the live stream AFTER the snapshot joins.
+    # Keep the join cursor tests independent of free space on the machine running them.
+    from hermes_cli import prune_advisor
+    snapshot = prune_advisor.DiskSnapshot(db_bytes=0, free_bytes=50 * prune_advisor.GIB,
+                                          total_bytes=100 * prune_advisor.GIB)
+    monkeypatch.setattr(prune_advisor, "disk_snapshot", lambda home=None: snapshot)
 
 
 def _reads(monkeypatch, authority, during=None):
@@ -103,6 +114,7 @@ async def test_interrupted_receipt_read_never_republishes_or_joins_the_session(t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('omit', [False, True])
+@pytest.mark.usefixtures("ample_disk")
 async def test_resume_joins_on_its_first_read_while_the_reply_streams_tokens(tmp_path, monkeypatch, omit):
     authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
     seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})
@@ -121,6 +133,7 @@ async def test_resume_joins_on_its_first_read_while_the_reply_streams_tokens(tmp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('omit', [False, True])
+@pytest.mark.usefixtures("ample_disk")
 async def test_resume_joins_on_first_read_during_ephemeral_progress_and_subagent_frames(tmp_path, monkeypatch, omit):
     """Busy /goal and subagent runs fire continuous progress, step, usage and subagent frames that
     never mutate stored state; they must not livelock ``attach`` into ``Overtaken``."""
@@ -185,6 +198,7 @@ async def test_compacted_status_update_invalidates_omitted_resume_so_child_targe
     assert len(calls) == 2
     assert reply['messages_omitted'] is True
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("ample_disk")
 async def test_a_durable_frame_during_the_read_makes_the_resume_read_again(tmp_path, monkeypatch):
     """A message completing during the read may be missing from it while its frame is already past the join:
     the resume reads again rather than lose it."""
@@ -245,15 +259,16 @@ async def test_concurrent_pending_publishes_never_paint_an_older_read_over_a_new
     authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
     live = authority.sessions[ref.session_id]
     frames, revisions = [], iter(['old', 'new'])
-    handle, slow_started, release = authority._handle, threading.Event(), threading.Event()
+    handle_and_rows, slow_started, release = authority._handle_and_rows, threading.Event(), threading.Event()
 
-    def handle_with(ref_arg):
+    def handle_with(*args):
         revision = next(revisions)
         if revision == 'old':
             slow_started.set()
             release.wait(5)
-        return handle(ref_arg).__class__(**{**handle(ref_arg).__dict__, 'revision': revision})
-    monkeypatch.setattr(authority, '_handle', handle_with)
+        handle, rows = handle_and_rows(*args)
+        return replace(handle, revision=revision), rows
+    monkeypatch.setattr(authority, '_handle_and_rows', handle_with)
     monkeypatch.setattr(live.event_stream, 'publish', lambda sid, payload, **k: frames.append(payload['revision']))
     older = threading.Thread(target=authority._publish_pending, args=(ref,))
     older.start()
@@ -262,6 +277,50 @@ async def test_concurrent_pending_publishes_never_paint_an_older_read_over_a_new
     release.set()
     await asyncio.to_thread(older.join, 5)
     assert frames == ['new']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('claimed_after', [0, 1])
+@pytest.mark.parametrize('reader', ['attach', 'resume', 'publish'])
+async def test_running_and_the_turn_start_come_from_one_read_of_the_ledger(tmp_path, monkeypatch, reader, claimed_after):
+    """A claim commits before ``_stamp_claim`` moves the stream watermark, so the fence cannot see one landing during
+    a read: a reader that read the ledger once per field answered ``running: False`` with a turn start."""
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live, admissions = authority.sessions[ref.session_id], authority.persistence.admissions
+    admissions.admit(epoch=authority.epoch, principal_id='owner', session_id=ref.session_id, request_id='turn',
+                     payload={'text': 'hi'})
+    pending_rows, reads, claims = authority._pending_rows, [], []
+
+    def claim_at(count):
+        if len(reads) == count and not claims:
+            claims.append(admissions.claim(epoch=authority.epoch, session_id=ref.session_id))
+
+    def claimed_during(ref_arg):
+        claim_at(claimed_after)
+        rows = pending_rows(ref_arg)
+        reads.append(len(rows))
+        claim_at(claimed_after)
+        return rows
+    monkeypatch.setattr(authority, '_pending_rows', claimed_during)
+
+    def attach():
+        handle, pending, *_, turn_started_at = authority._read_attach(ref, live, False, None)
+        return handle.execution_state == 'running', turn_started_at, [row.status for row in pending]
+
+    if reader == 'attach':
+        answer = await asyncio.to_thread(attach)
+    elif reader == 'resume':
+        reply = await _resume(authority, actor, ref, omit_messages=True)
+        assert reply['info']['turn_started_at'] == reply['turn_started_at']
+        answer = reply['running'], reply['turn_started_at'], [row['status'] for row in reply['pending']]
+    else:
+        frames = []
+        monkeypatch.setattr(live.event_stream, 'publish', lambda sid, payload, **k: frames.append(payload))
+        await asyncio.to_thread(authority._publish_pending, ref)
+        [frame] = frames
+        answer = frame['running'], frame['turn_started_at'], [row['status'] for row in frame['pending']]
+    [claim] = claims
+    assert answer == ((True, claim.started_at, ['started']) if claimed_after == 0 else (False, None, ['queued']))
 
 
 @pytest.mark.asyncio
@@ -282,17 +341,17 @@ async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path,
         return real_publish(sid, payload, **kwargs)
 
     monkeypatch.setattr(live.event_stream, 'publish', record_publish)
-    real_handle = authority._handle
+    real_handle = authority._handle_and_rows
 
     overtaking = True
 
-    def overtake_while_busy(ref_arg):
-        h = real_handle(ref_arg)
+    def overtake_while_busy(*args):
+        h = real_handle(*args)
         if overtaking:
             real_publish(ref.session_id, {'text': 'durable'})  # advances durable_sequence mid-read
         return h
 
-    monkeypatch.setattr(authority, '_handle', overtake_while_busy)
+    monkeypatch.setattr(authority, '_handle_and_rows', overtake_while_busy)
     authority._publish_pending(ref)
     assert info_frames == []  # never emits a known-stale snapshot
     overtaking = False
@@ -318,16 +377,16 @@ async def test_pending_retry_wakes_bot_receipts_on_event_loop(tmp_path, monkeypa
 
     monkeypatch.setattr(session_bot, 'refresh_receipt', fake_refresh)
 
-    real_handle = authority._handle
+    real_handle = authority._handle_and_rows
     overtaking = True
 
-    def overtake_then_clear(ref_arg):
-        h = real_handle(ref_arg)
+    def overtake_then_clear(*args):
+        h = real_handle(*args)
         if overtaking:
             live.event_stream.publish(ref.session_id, {'text': 'durable'})
         return h
 
-    monkeypatch.setattr(authority, '_handle', overtake_then_clear)
+    monkeypatch.setattr(authority, '_handle_and_rows', overtake_then_clear)
     authority._publish_pending(ref)
     # Register the bot receipt AFTER the initial loop-side publish so only the worker-thread retry can wake it.
     authority._bot_receipt_index = {'k1': ('home1', ref.session_id)}

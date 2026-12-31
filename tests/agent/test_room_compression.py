@@ -7,8 +7,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.agent_init import _build_context_engine, _parse_compression_config
-from agent.turn_context_compaction import CompactionOutcome, _preflight_compression
-from agent.usage_anchor import capture_usage_anchor
+from agent.compaction.turn.preflight_flow import CompactionOutcome, _preflight_compression
+from agent.compaction.context_accounting import capture_usage_anchor
 from gateway.hosted_room_execution_policy import (
     RoomExecutionPolicy,
     bind_room_execution_policy,
@@ -21,6 +21,9 @@ def _member(platform="bot_room", **compression):
     agent = SimpleNamespace(
         model="grok-4.7", provider="xai-oauth", platform=platform, api_mode="chat_completions",
         base_url="http://127.0.0.1:9/v1", max_tokens=8192, quiet_mode=True, session_id="room-test",
+        _memory_manager=None, _session_db=None, _interrupt_requested=False,
+        prefill_messages=[], ephemeral_system_prompt=None, _turn_base_usage_anchor=None,
+        _turn_preflight_display_snapshot=None, _current_turn_message_uid=None,
     )
     config = {"compression": compression}
     settings = _parse_compression_config(agent, config)
